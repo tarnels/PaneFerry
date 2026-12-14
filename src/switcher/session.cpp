@@ -123,22 +123,24 @@ void Session::groupBy(std::span<const Id> order, std::span<const std::wstring_vi
     if (prior == order.end()) return;
     groups_.clear();
     expanded_ = -1;
-    std::unordered_map<std::wstring_view, size_t> byApp;
-    for (size_t i = 0; i < order.size(); ++i) {
-        const Id id = order[i];
-        if (id && !appKeys[i].empty()) {
-            auto [group, inserted] = byApp.try_emplace(appKeys[i], groups_.size());
-            if (!inserted) {
-                auto& existing = groups_[group->second];
-                existing.members.push_back(id);
-                if (id == chosen) existing.representative = id;
-                continue;
+    if (std::ranges::any_of(appKeys, [](auto key) { return !key.empty(); })) {
+        std::unordered_map<std::wstring_view, size_t> byApp;
+        for (size_t i = 0; i < order.size(); ++i) {
+            const Id id = order[i];
+            if (id && !appKeys[i].empty()) {
+                auto [group, inserted] = byApp.try_emplace(appKeys[i], groups_.size());
+                if (!inserted) {
+                    auto& existing = groups_[group->second];
+                    existing.members.push_back(id);
+                    if (id == chosen) existing.representative = id;
+                    continue;
+                }
             }
+            groups_.push_back({{id}, id});
         }
-        groups_.push_back({{id}, id});
+        if (groups_.size() == order.size()) groups_.clear();
     }
-    if (groups_.size() == order.size()) {
-        groups_.clear();
+    if (groups_.empty()) {
         slots_.assign(order.begin(), order.end());
         selected_ = static_cast<int>(prior - order.begin());
     } else {

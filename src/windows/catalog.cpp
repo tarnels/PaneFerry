@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <cwchar>
+#include <unordered_map>
 namespace ferry {
 namespace {
 bool flag(HWND h, LONG_PTR flag) { return (GetWindowLongPtrW(h, GWL_EXSTYLE) & flag) != 0; }
@@ -139,28 +140,43 @@ void Catalog::refresh() {
     EnumWindows([](HWND h, LPARAM p)->BOOL {
         reinterpret_cast<std::vector<HWND>*>(p)->push_back(h); return TRUE;
     },reinterpret_cast<LPARAM>(&order));
-    std::erase_if(order,[this](HWND h){return !eligible(h);});
-    std::erase_if(history_,[&](HWND h){return std::find(order.begin(),order.end(),h)==order.end();});
-    for (HWND h : order)
-        if (std::find(history_.begin(),history_.end(),h)==history_.end()) history_.push_back(h);
+    std::unordered_map<HWND,const Window*> remaining;
+    remaining.reserve(windows_.size());
+    for (HWND h : order) if (eligible(h)) remaining.emplace(h,nullptr);
+    for (const auto& old : windows_) {
+        auto it=remaining.find(old.root);
+        if (it!=remaining.end()) it->second=&old;
+    }
     std::vector<Window> fresh;
-    for (HWND h : history_) {
-        Window w{}; w.root = h;
+    fresh.reserve(remaining.size());
+    std::vector<size_t> uncached;
+    auto append=[&](HWND h) {
+        auto entry=remaining.extract(h);
+        if (entry.empty()) return;
+        Window& w=fresh.emplace_back();
+        w.root = h;
         w.thread = GetWindowThreadProcessId(h,&w.pid);
-        resolveTarget(w);
-        auto old = std::find_if(windows_.begin(),windows_.end(),[&](const auto& item){return item.root==h && item.pid==w.pid && item.thread==w.thread;});
-        if(old!=windows_.end()) {
+        const Window* old=entry.mapped();
+        if (old && old->pid==w.pid && old->thread==w.thread) {
             w.app=old->app; w.appKey=old->appKey; w.icon=old->icon;
-        } else {
-            identifyApp(w);
-            DWORD_PTR result{};
-            if(SendMessageTimeoutW(h,WM_GETICON,ICON_SMALL2,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,15,&result))
-                w.icon=reinterpret_cast<HICON>(result);
-        }
-        if(!w.icon) w.icon = reinterpret_cast<HICON>(GetClassLongPtrW(h,GCLP_HICONSM));
-        if (!w.icon) w.icon = reinterpret_cast<HICON>(GetClassLongPtrW(h,GCLP_HICON));
+        } else uncached.push_back(fresh.size()-1);
+    };
+    for (HWND h : history_) append(h);
+    for (HWND h : order) append(h);
+    history_.clear();
+    for (const auto& w : fresh) history_.push_back(w.root);
+    for (auto i : uncached) {
+        auto& w=fresh[i];
+        identifyApp(w);
+        DWORD_PTR result{};
+        if(SendMessageTimeoutW(w.root,WM_GETICON,ICON_SMALL2,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,15,&result))
+            w.icon=reinterpret_cast<HICON>(result);
+    }
+    for (auto& w : fresh) {
+        resolveTarget(w);
+        if(!w.icon) w.icon = reinterpret_cast<HICON>(GetClassLongPtrW(w.root,GCLP_HICONSM));
+        if (!w.icon) w.icon = reinterpret_cast<HICON>(GetClassLongPtrW(w.root,GCLP_HICON));
         if (!w.icon) w.icon = LoadIconW(nullptr,IDI_APPLICATION);
-        fresh.push_back(std::move(w));
     }
     windows_ = std::move(fresh);
 }
@@ -172,7 +188,9 @@ void Catalog::foreground(HWND h) {
     else if(!eligible(h)) return;
     std::erase(history_,h); history_.insert(history_.begin(),h);
 }
-void Catalog::destroyed(HWND h) { std::erase(history_,h); }
+void Catalog::destroyed(HWND h) {
+    if (std::erase(history_,h)) std::erase_if(windows_,[h](const auto& w){return w.root==h;});
+}
 bool Catalog::activate(const Window& saved) const {
     Window live;
     if (!resolve(saved,live)) return false;

@@ -110,7 +110,7 @@ bool Panel::create(HWND owner) {
     // DWM composites live thumbnails above the panel's own drawing surface.
     closeButton_=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_LAYERED|WS_EX_TRANSPARENT,
         WC_BUTTONW,L"关闭此窗口",WS_POPUP|BS_PUSHBUTTON,0,0,0,0,hwnd_,nullptr,c.hInstance,nullptr);
-    if(!closeButton_) return false;
+    if(!closeButton_) { close(); return false; }
     closeGroup_=false;
     INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_WIN95_CLASSES}; InitCommonControlsEx(&controls);
     tooltip_=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_NOPREFIX|TTS_ALWAYSTIP,
@@ -125,10 +125,12 @@ bool Panel::create(HWND owner) {
 }
 bool Panel::probe() {
     if(!hwnd_) return false;
-    if(!device_ || FAILED(device_->GetDeviceRemovedReason())) { dropGraphics(); if(!graphics()) { dropGraphics(); return false; } }
     Session empty;
-    if(!draw(empty,0)) { dropGraphics(); return false; }
-    return true;
+    if(device_ && SUCCEEDED(device_->GetDeviceRemovedReason()) && draw(empty,0)) return true;
+    dropGraphics();
+    if(graphics() && draw(empty,0)) return true;
+    dropGraphics();
+    return false;
 }
 bool Panel::graphics() {
     UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -344,7 +346,7 @@ bool Panel::updateItems(const std::vector<Window>& windows,const Session& s,bool
         cancelGroupHover();
         inlineParent_=-1; clearPreviews(); items_.clear(); availability_.clear(); aspects_.clear();
         if(tooltip_) SendMessageW(tooltip_,TTM_POP,0,0);
-        scroll_=0; hover_=lastSelected_=oldSelected_=-1; frameTracked_=false;
+        scroll_=0; hover_=lastSelected_=oldSelected_=-1; paintId_=0; observedAt_.reset();
     }
     if(inlineParent_>=0 && s.groupSize(inlineParent_)<2) { inlineParent_=-1; scroll_=overviewScroll_; }
     const auto members=s.groupMembers(inlineParent_);
@@ -356,18 +358,27 @@ bool Panel::updateItems(const std::vector<Window>& windows,const Session& s,bool
         if(it->second.handle) DwmUnregisterThumbnail(it->second.handle);
         it=thumbs_.erase(it);
     }
+    auto nextWindow=windows.begin();
+    bool aspectChanged=false;
     for(int i=0;i<static_cast<int>(items_.size());++i) {
         groupSizes_[i]=i<mainCount_?s.groupSize(i):0;
         if(!valid_[i]) continue;
-        auto match=std::find_if(windows.begin(),windows.end(),[&](const Window& w){return w.id()==valid_[i];});
-        if(match==windows.end()) continue;
-        if(items_[i].root!=match->root || (moveInline && i>=mainCount_)) aspects_[i]=windowAspect(match->target);
-        if(items_[i].target!=match->target) availability_[i]=0;
-        items_[i]=*match;
+        if(nextWindow==windows.end() || nextWindow->id()!=valid_[i]) {
+            nextWindow=std::find_if(windows.begin(),windows.end(),[&](const Window& w){return w.id()==valid_[i];});
+            if(nextWindow==windows.end()) continue;
+        }
+        const auto& window=*nextWindow++;
+        if(items_[i].target!=window.target || (moveInline && i>=mainCount_)) {
+            const float aspect=windowAspect(window.target);
+            if(aspects_[i]!=aspect) aspectChanged=true;
+            aspects_[i]=aspect;
+        }
+        if(items_[i].target!=window.target) availability_[i]=0;
+        items_[i]=window;
     }
     groupName_=showingGroup_ && s.active()?items_[s.selected()].app:L"";
     previewDirty_=true;
-    if(viewChanged || moveInline || oldCount!=static_cast<int>(items_.size())) {
+    if(viewChanged || moveInline || aspectChanged || oldCount!=static_cast<int>(items_.size())) {
         ++generation_;
         if(visible()) {
             if(moveInline && groupMotion_.active()) {
@@ -402,7 +413,7 @@ void Panel::hide() {
     inlineParent_=-1;
     if(tooltip_) SendMessageW(tooltip_,TTM_POP,0,0);
     if(hwnd_) ShowWindow(hwnd_,SW_HIDE);
-    clearPreviews(); items_.clear(); valid_.clear(); availability_.clear(); icons_.clear(); frameTracked_=false; paintId_=0;
+    clearPreviews(); items_.clear(); valid_.clear(); availability_.clear(); icons_.clear(); paintId_=0; observedAt_.reset();
     aspects_.clear(); positions_.clear();
     groupSizes_.clear(); groupName_.clear(); showingGroup_=false; hover_=-1; mainCount_=0;
 }
@@ -588,25 +599,25 @@ bool Panel::draw(const Session& s,UINT presentFlags) {
         else animationPending_=true;
     }
     updateCloseButton();
-    if(s.target()!=paintId_ || !frameTracked_) {
-        paintId_=s.target(); frameTracked_=false;
-        if(paintId_) {
-            auto r=card(s.selected());
-            if(r.top>=top_-1 && r.bottom<=gridBottom+1 && SUCCEEDED(chain_->GetLastPresentCount(&paintFrame_))) {
-                paintTime_=GetTickCount(); frameTracked_=true;
-            }
-        }
+    Id painted{};
+    if(s.target()) {
+        const auto r=card(s.selected());
+        if(r.top>=top_-1 && r.bottom<=gridBottom+1) painted=s.target();
+    }
+    if(paintId_!=painted) {
+        paintId_=painted;
+        observedAt_.reset();
     }
     return true;
 }
-bool Panel::selectionShownBy(Id id,DWORD releaseTime) {
-    if(!visible() || !frameTracked_ || id!=paintId_) return false;
-    DXGI_FRAME_STATISTICS st{};
-    if(FAILED(chain_->GetFrameStatistics(&st)) || static_cast<INT>(st.PresentCount-paintFrame_)<0) return false;
-    LARGE_INTEGER qpc{},freq{}; QueryPerformanceCounter(&qpc); QueryPerformanceFrequency(&freq);
-    if(!st.SyncQPCTime.QuadPart || st.SyncQPCTime.QuadPart>qpc.QuadPart) return false;
-    DWORD sample=GetTickCount()-static_cast<DWORD>((qpc.QuadPart-st.SyncQPCTime.QuadPart)*1000/freq.QuadPart);
-    return static_cast<LONG>(sample-paintTime_)>=0 && static_cast<LONG>(releaseTime-sample)>0;
+void Panel::observeSelection(Id id) {
+    if(observedAt_ || !id || id!=paintId_ || !visible()) return;
+    // Observe a committed replacement on screen before accepting a later physical release.
+    if(SUCCEEDED(comp_->WaitForCommitCompletion()) && SUCCEEDED(DwmFlush()))
+        observedAt_=GetTickCount();
+}
+bool Panel::selectionShownBy(Id id,DWORD releaseTime) const {
+    return id==paintId_ && observedAt_ && static_cast<LONG>(releaseTime-*observedAt_)>0 && visible();
 }
 
 void Panel::previews(ULONGLONG now) {
@@ -670,6 +681,7 @@ bool Panel::tick(const Session& s,bool alreadyDrawn) {
     if(!visible()) return true;
     auto now=GetTickCount64();
     if((animationPending_ || placeholderDirty_) && !alreadyDrawn && !draw(s)) return false;
+    if(s.needsPresentation()) observeSelection(s.target());
     placeholderDirty_=false;
     if(previewDirty_ || previewAnimating_ || now-opened_<140 || now-previewChecked_>=200) {
         previews(now); previewChecked_=now; previewDirty_=false;

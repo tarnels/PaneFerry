@@ -1,7 +1,9 @@
 #include "input/keyboard.h"
+#include <utility>
 namespace ferry {
 namespace {
 constexpr ULONG_PTR MenuMaskTag=0x50464d4b;
+constexpr UINT HookCheckMs=30000;
 // The shell saw the modifier down but not the captured shortcut. Mask a lone
 // release so it doesn't open Start or the foreground application's menu.
 bool releaseWithoutMenu(const KBDLLHOOKSTRUCT& physical) {
@@ -16,6 +18,23 @@ bool releaseWithoutMenu(const KBDLLHOOKSTRUCT& physical) {
 }
 }
 thread_local Keyboard* Keyboard::instance_{};
+void Keyboard::syncKeyState() {
+    auto down=[](int vk) { return (GetAsyncKeyState(vk)&0x8000)!=0; };
+    leftAlt_=down(VK_LMENU); rightAlt_=down(VK_RMENU);
+    leftShift_=down(VK_LSHIFT); rightShift_=down(VK_RSHIFT);
+    leftWin_=down(VK_LWIN); rightWin_=down(VK_RWIN);
+    auto held=[&](Shortcut shortcut) { return shortcut==winTab ? leftWin_ || rightWin_ : leftAlt_ || rightAlt_; };
+    if(bypass_!=noShortcut && !held(bypass_)) bypass_=noShortcut;
+    if(captured_!=noShortcut && !held(captured_)) {
+        // The release may have occurred while the hook was absent.
+        captured_=noShortcut;
+        if(activeSerial_==serial_ && !pinned_ && requestedPin!=serial_) {
+            dismiss(serial_);
+            PostMessageW(sink_,InputMessage,MAKEWPARAM(static_cast<WORD>(Key::cancel),static_cast<WORD>(serial_)),GetTickCount());
+        }
+    }
+    for(int vk=0;vk<256;++vk) if(swallowUp_[vk] && !down(vk)) swallowUp_[vk]=false;
+}
 HWND Keyboard::origin(unsigned serial,Shortcut& shortcut) const {
     const auto& start=starts_[serial%16];
     if(start.serial.load(std::memory_order_acquire)!=serial) return nullptr;
@@ -34,20 +53,34 @@ bool Keyboard::start(HWND sink) {
     bool installed = false;
     worker_ = std::thread([this,started,&installed]{
         instance_ = this; threadId_ = GetCurrentThreadId();
-        auto down=[](int vk) { return (GetAsyncKeyState(vk)&0x8000)!=0; };
-        leftAlt_=down(VK_LMENU); rightAlt_=down(VK_RMENU);
-        leftShift_=down(VK_LSHIFT); rightShift_=down(VK_RSHIFT);
-        leftWin_=down(VK_LWIN); rightWin_=down(VK_RWIN);
+        receivedInput_=false;
+        syncKeyState();
         MSG msg{}; PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE);
         HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL,callback,GetModuleHandleW(nullptr),0);
-        installed = hook != nullptr;
+        const UINT_PTR checkTimer=hook ? SetTimer(nullptr,0,HookCheckMs,nullptr) : 0;
+        installed = hook && checkTimer;
         SetEvent(started);
-        if (hook) {
-            while (GetMessageW(&msg,nullptr,0,0)>0) DispatchMessageW(&msg);
-            UnhookWindowsHookEx(hook);
+        if (checkTimer) {
+            while (GetMessageW(&msg,nullptr,0,0)>0) {
+                if(msg.message==WM_TIMER && !msg.hwnd && msg.wParam==checkTimer) {
+                    // Windows gives no notification when it removes a timed-out hook.
+                    if(!std::exchange(receivedInput_,false) && ready) {
+                        if(HHOOK next=SetWindowsHookExW(WH_KEYBOARD_LL,callback,GetModuleHandleW(nullptr),0)) {
+                            UnhookWindowsHookEx(hook);
+                            hook=next;
+                            syncKeyState();
+                        }
+                    }
+                } else DispatchMessageW(&msg);
+            }
+            KillTimer(nullptr,checkTimer);
         }
+        if(hook) UnhookWindowsHookEx(hook);
     });
-    WaitForSingleObject(started,INFINITE); CloseHandle(started); return installed;
+    WaitForSingleObject(started,INFINITE);
+    CloseHandle(started);
+    if(!installed) worker_.join();
+    return installed;
 }
 void Keyboard::stop() {
     ready = false;
@@ -59,6 +92,7 @@ LRESULT CALLBACK Keyboard::callback(int code,WPARAM msg,LPARAM data) {
     if (code != HC_ACTION) return pass();
     const auto& e = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
     if((e.flags & LLKHF_INJECTED) && e.dwExtraInfo==MenuMaskTag) return pass();
+    k.receivedInput_=true;
     const bool up = (e.flags & LLKHF_UP)!=0;
     const DWORD vk = e.vkCode;
     auto send = [&](Key key) {
@@ -114,6 +148,7 @@ LRESULT CALLBACK Keyboard::callback(int code,WPARAM msg,LPARAM data) {
         if(!relayDialogKey()) return pass();
         k.swallowUp_[vk]=true; return 1;
     }
+    if(k.captured_!=noShortcut && k.activeSerial_!=k.serial_) k.syncKeyState();
     const bool alt = k.leftAlt_ || k.rightAlt_ || (e.flags & LLKHF_ALTDOWN);
     const bool win=k.leftWin_ || k.rightWin_;
     Shortcut shortcut=noShortcut;
@@ -137,7 +172,7 @@ LRESULT CALLBACK Keyboard::callback(int code,WPARAM msg,LPARAM data) {
         }
     }
     const bool newShortcut=shortcut!=noShortcut && shortcut!=k.starts_[k.serial_%16].shortcut.load();
-    if ((!k.captured_ && !k.pinned_) || newShortcut) {
+    if ((!k.captured_ && !k.pinned_) || newShortcut || k.activeSerial_!=k.serial_) {
         if (shortcut==noShortcut || k.bypass_==shortcut) return pass();
         HWND front = GetForegroundWindow();
         auto n = k.count.load(std::memory_order_acquire);

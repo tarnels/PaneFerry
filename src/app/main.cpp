@@ -4,6 +4,7 @@
 #include "ui/panel.h"
 #include <shellapi.h>
 #include <windowsx.h>
+#include <wtsapi32.h>
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -25,7 +26,8 @@ struct BinderTrace {
     }
 };
 constexpr UINT TrayMessage=WM_APP+10;
-constexpr UINT_PTR CatalogTimer=1, ShowTimer=2, FrameTimer=3;
+constexpr UINT_PTR CatalogTimer=1, ShowTimer=2, FrameTimer=3, RecoveryTimer=4;
+constexpr UINT RecoveryDelay=5000;
 constexpr DWORD HoldDelay=60; // Above the 35 ms quick-gesture fixture, rechecked against grid/preview latency.
 struct App {
     HWND host{},origin{};
@@ -36,8 +38,9 @@ struct App {
     MonitorChoice monitorChoice{};
     GroupDisplay groupDisplay{};
     Shortcut activeShortcut{noShortcut};
-    bool enabled{},slate{},grouping{},pendingRefresh{},desktopReady{},selectionDirty{};
-    unsigned chord{}; DWORD startedAt{},lastRefresh{},proofTime{}; Id proven{};
+    bool enabled{},takeoverRequested{true},sessionNotifications{},aboutOpen{};
+    bool slate{},grouping{},pendingRefresh{},selectionDirty{};
+    unsigned chord{}; DWORD startedAt{},lastRefresh{};
     UINT taskbar{}; NOTIFYICONDATAW tray{};
     std::vector<HWINEVENTHOOK> events;
     static inline App* self{};
@@ -46,7 +49,7 @@ struct App {
         tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP; tray.uCallbackMessage=TrayMessage;
         tray.hIcon=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1));
         if(!tray.hIcon) tray.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
-        wcscpy_s(tray.szTip,enabled?L"PaneFerry · 运行中":L"PaneFerry · 已暂停");
+        wcscpy_s(tray.szTip,enabled?L"PaneFerry · 运行中":takeoverRequested?L"PaneFerry · 正在恢复":L"PaneFerry · 已暂停");
         Shell_NotifyIconW(op,&tray);
     }
     void updateSameAppOrigin(HWND front) {
@@ -86,31 +89,44 @@ struct App {
         groupDisplay=groupDisplayPreference();
         keyboard.mode=switchPreference();
         keyboard.shortcuts=shortcutPreference();
-        desktopReady=catalog.initialize(); refresh();
-        watchWindows();
-        bool graphics=panel.create(host); panel.theme(slate);
-        const bool hookReady=keyboard.start(host);
-        enabled=graphics && desktopReady && hookReady && events.size()==5;
-        keyboard.ready=enabled; taskbar=RegisterWindowMessageW(L"TaskbarCreated"); updateTray(NIM_ADD); return true;
+        taskbar=RegisterWindowMessageW(L"TaskbarCreated");
+        resume(NIM_ADD);
+        return true;
     }
     void end() {
         if(keyboard.menuOpen) EndMenu();
         keyboard.panelOpen=false; keyboard.requestedPin=0; keyboard.closingOrigin=nullptr;
         keyboard.dismiss(chord);
         KillTimer(host,ShowTimer); KillTimer(host,FrameTimer); if(frameClock) CancelWaitableTimer(frameClock);
-        panel.hide(); session.cancel(); snapshot.clear(); origin=nullptr; proven=0; selectionDirty=false;
+        panel.hide(); session.cancel(); snapshot.clear(); origin=nullptr; selectionDirty=false;
     }
-    void pause() { enabled=false; keyboard.ready=false; end(); updateTray(); }
-    void resume() {
+    void pause(UINT retryDelay=RecoveryDelay) {
+        enabled=false; keyboard.ready=false; end();
+        KillTimer(host,RecoveryTimer);
+        if(takeoverRequested) SetTimer(host,RecoveryTimer,retryDelay,nullptr);
+        updateTray();
+    }
+    bool watchSession() {
+        if(!sessionNotifications)
+            sessionNotifications=WTSRegisterSessionNotification(host,NOTIFY_FOR_THIS_SESSION)!=FALSE;
+        return sessionNotifications;
+    }
+    void resume(DWORD trayAction=NIM_MODIFY) {
+        KillTimer(host,RecoveryTimer);
+        if(!takeoverRequested) return;
         watchWindows();
-        if(!desktopReady) desktopReady=catalog.initialize();
-        // Windows can silently remove a low-level hook after it times out.
-        const bool hookReady=keyboard.start(host);
-        bool graphics=panel.handle()?panel.probe():panel.create(host);
-        refresh(); enabled=graphics && desktopReady && hookReady && events.size()==5;
-        keyboard.ready=enabled; updateTray();
+        const bool desktopReady=catalog.initialize();
+        const bool graphics=panel.handle()?panel.probe():panel.create(host);
+        if(graphics) panel.theme(slate);
+        refresh();
+        enabled=graphics && desktopReady && events.size()==5 && keyboard.start(host);
+        keyboard.ready=enabled && !aboutOpen;
+        if(!watchSession() || !enabled) SetTimer(host,RecoveryTimer,RecoveryDelay,nullptr);
+        updateTray(trayAction);
     }
     void stop() {
+        KillTimer(host,RecoveryTimer);
+        if(sessionNotifications) WTSUnRegisterSessionNotification(host);
         keyboard.stop(); for(auto h:events) UnhookWinEvent(h); events.clear();
         Shell_NotifyIconW(NIM_DELETE,&tray); end(); panel.close(); if(frameClock) CloseHandle(frameClock); frameClock=nullptr; DestroyWindow(host); host=nullptr; self=nullptr;
     }
@@ -135,7 +151,6 @@ struct App {
     }
     void invalidate(Window& item) {
         const Id id=item.id(); item.root=nullptr;
-        if(session.target()==id) proven=0;
         session.closed(id,item.closeRequested);
     }
     bool scheduleFrame() {
@@ -194,7 +209,6 @@ struct App {
         if(panel.setPinnedHint(true)) redraw();
     }
     void changeGroupView() {
-        proven=0;
         redrawItems();
     }
     void openGroup(int slot) {
@@ -303,15 +317,14 @@ struct App {
             }
             // activate() validates the chosen HWND and resolves its current modal target.
             // A closed, unpainted target can never authorize a different window here.
-            if((proven==session.target() && static_cast<LONG>(at-proofTime)>0) || panel.selectionShownBy(session.target(),at))
-                session.presented(session.target());
+            if(session.needsPresentation() && panel.selectionShownBy(session.target(),at)) session.presented(session.target());
             finish(session.release()); return;
         }
         Move m=key==Key::next?Move::next:key==Key::previous?Move::previous:key==Key::left?Move::left:
                key==Key::right?Move::right:key==Key::up?Move::up:Move::down;
         if(m!=Move::next && m!=Move::previous && !panel.visible()) show();
         const auto positions=panel.visible()?panel.positions():std::span<const CardPosition>{};
-        if(session.navigate(m,positions)) proven=0;
+        session.navigate(m,positions);
         if(!panel.visible()) show();
         else if(!selectionDirty) {
             selectionDirty=true;
@@ -319,7 +332,11 @@ struct App {
         }
     }
     void timer(UINT_PTR id) {
-        if(id==CatalogTimer) {
+        if(id==RecoveryTimer) {
+            if(!takeoverRequested) return;
+            if(!enabled) resume();
+            else if(watchSession()) KillTimer(host,id);
+        } else if(id==CatalogTimer) {
             KillTimer(host,id); pendingRefresh=false; refresh(); if(session.active()) reconcile();
         } else if(id==ShowTimer) show();
         else if(id==FrameTimer && session.active()) {
@@ -335,9 +352,6 @@ struct App {
             changed=panel.setPinnedHint(activeShortcut==winTab || keyboard.requestedPin==chord || keepPanelOpen(keyboard.mode.load(),GetTickCount()-startedAt)) || changed;
             if(changed && !panel.draw(session)) { pause();return; }
             if(!panel.tick(session,changed)) { pause(); return; }
-            if(proven!=session.target() && panel.selectionShownBy(session.target(),GetTickCount())) {
-                proven=session.target(); proofTime=GetTickCount();
-            }
         }
     }
     static HBITMAP swatch(COLORREF color) {
@@ -547,9 +561,9 @@ struct App {
     void menu() {
         end();
         HMENU menu=CreatePopupMenu(), palettes=CreatePopupMenu();
-        AppendMenuW(menu,MF_STRING|MF_DISABLED,0,enabled?L"PaneFerry　·　运行中":L"PaneFerry　·　已暂停");
+        AppendMenuW(menu,MF_STRING|MF_DISABLED,0,tray.szTip);
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-        AppendMenuW(menu,MF_STRING,1,enabled?L"暂停接管":L"重新启用");
+        AppendMenuW(menu,MF_STRING,1,takeoverRequested?L"暂停接管":L"重新启用");
         AppendMenuW(menu,MF_STRING|(isStartup()?MF_CHECKED:0),2,L"开机启动");
         constexpr UINT shortcutBase=20;
         const unsigned shortcuts=keyboard.shortcuts.load();
@@ -593,7 +607,10 @@ struct App {
         auto cmd=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,host,nullptr);
         DestroyMenu(menu); for(auto bmp:swatches) if(bmp) DeleteObject(bmp);
         PostMessageW(host,WM_NULL,0,0);
-        if(cmd==1) { if(enabled) pause(); else resume(); }
+        if(cmd==1) {
+            takeoverRequested=!takeoverRequested;
+            if(takeoverRequested) resume(); else pause();
+        }
         if(cmd==2 && !startup(!isStartup())) MessageBoxW(host,L"无法保存开机启动选项。",L"PaneFerry",MB_ICONWARNING);
         if(cmd==shortcutBase+altTab || cmd==shortcutBase+winTab || cmd==shortcutBase+sameApp) {
             const unsigned next=shortcuts^(cmd-shortcutBase);
@@ -625,7 +642,7 @@ struct App {
                 slate=next; panel.theme(slate);
             } else MessageBoxW(host,L"无法保存界面配色。",L"PaneFerry",MB_ICONWARNING);
         }
-        if(cmd==14) { keyboard.ready=false; showAbout(host); keyboard.ready=enabled; }
+        if(cmd==14) { aboutOpen=true; keyboard.ready=false; showAbout(host); aboutOpen=false; keyboard.ready=enabled; }
         if(cmd==5) PostQuitMessage(0);
     }
     static void CALLBACK event(HWINEVENTHOOK,DWORD ev,HWND h,LONG object,LONG child,DWORD,DWORD at) {
@@ -651,10 +668,22 @@ struct App {
     }
     static LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM w,LPARAM l) {
         App* a=self; if(!a) return DefWindowProcW(h,msg,w,l);
-        if(msg==a->taskbar && a->taskbar) { a->updateTray(NIM_ADD); return 0; }
+        if(msg==a->taskbar && a->taskbar) {
+            a->updateTray(NIM_ADD);
+            if(a->takeoverRequested) a->pause(USER_TIMER_MINIMUM);
+            return 0;
+        }
         switch(msg) {
             case InputMessage: a->key(static_cast<Key>(LOWORD(w)),HIWORD(w),static_cast<DWORD>(l)); return 0;
             case WM_TIMER: a->timer(w); return 0;
+            case WM_POWERBROADCAST:
+                if((w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND) && a->takeoverRequested)
+                    a->pause(USER_TIMER_MINIMUM);
+                return TRUE;
+            case WM_WTSSESSION_CHANGE:
+                if((w==WTS_SESSION_UNLOCK || w==WTS_CONSOLE_CONNECT || w==WTS_REMOTE_CONNECT) && a->takeoverRequested)
+                    a->pause(USER_TIMER_MINIMUM);
+                return 0;
             case PanelPin: if(a->panelReady()) a->pinPanel(); return 0;
             case PanelCloseWindow: a->windowAction(a->actionTargets(static_cast<int>(w),static_cast<Id>(l)),false); return 0;
             case PanelClick: {

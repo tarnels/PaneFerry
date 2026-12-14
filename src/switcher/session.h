@@ -24,6 +24,7 @@ class Session {
 public:
     bool begin(std::vector<Id> order, Id foreground, bool reverse);
     bool active() const { return selected_ >= 0; }
+    bool needsPresentation() const { return active() && !mayCommit_; }
     int selected() const { return selected_; }
     Id target() const { return active() ? slots_[selected_] : 0; }
     const std::vector<Id>& slots() const { return slots_; }

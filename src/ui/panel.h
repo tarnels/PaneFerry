@@ -9,6 +9,7 @@
 #include <wincodec.h>
 #include <chrono>
 #include <map>
+#include <optional>
 #include <commctrl.h>
 namespace ferry {
 inline constexpr UINT PanelClick=WM_APP+2, PanelLayout=WM_APP+3;
@@ -40,7 +41,8 @@ public:
     bool draw(const Session& session,UINT presentFlags=DXGI_PRESENT_DO_NOT_WAIT);
     bool updateItems(const std::vector<Window>& windows,const Session& session,bool moveInline=false);
     HRESULT showInlineGroup(int slot,const std::vector<Window>& windows,const Session& session);
-    bool selectionShownBy(Id id,DWORD releaseTime);
+    void observeSelection(Id id);
+    bool selectionShownBy(Id id,DWORD releaseTime) const;
     bool tick(const Session& session, bool alreadyDrawn=false);
     bool relayout();
     int slotAt(POINT point) const;
@@ -98,10 +100,8 @@ private:
     bool slate_{},dark_{},contrast_{},mica_{},motion_{},animationPending_{},pinnedHint_{};
     ULONGLONG opened_{},changed_{},previewChecked_{};
     bool previewDirty_{true},previewAnimating_{};
-    DWORD paintTime_{};
+    std::optional<DWORD> observedAt_;
     Id paintId_{};
-    UINT paintFrame_{};
-    bool frameTracked_{};
     Ptr<ID3D11Device> device_;
     Ptr<IDCompositionDevice> comp_;
     Ptr<IDCompositionTarget> target_;

@@ -89,6 +89,11 @@ int main() {
               "same-app shortcut resolves owned dialogs and passes through distinct singletons");
         if(appIdSet) { PROPVARIANT empty{}; properties->SetValue(PKEY_AppUserModel_ID,empty); }
         DestroyWindow(other); DestroyWindow(tool); DestroyWindow(untitled);
+        catalog.destroyed(other); catalog.destroyed(tool); catalog.destroyed(untitled);
+        ai=find(a); bi=find(b);
+        check(find(other)==catalog.windows().end() && find(untitled)==catalog.windows().end() &&
+              ai!=catalog.windows().end() && bi!=catalog.windows().end(),
+              "destroyed windows leave the catalog before its next refresh");
         check(find(modal)==catalog.windows().end(),"owned dialog excluded as separate card");
         if(ai!=catalog.windows().end()) check(ai->target==modal,"blocked owner resolves dialog");
         SetWindowTextW(a,L"");
@@ -176,12 +181,14 @@ int main() {
                 check(closedWindow==ai->id() && clickedSlot==-1 && s.target()==bi->id(),"release closes the pointed window without activating the keyboard selection");
                 SetCursorPos(pointer.x,pointer.y);
                 p.theme(true); check(p.draw(s),"repaint slate");
+                const DWORD beforeReplacement=GetTickCount();
                 s.closed(bi->id()); check(s.target()==ai->id() && p.draw(s),"repaint automatic replacement");
                 bool presented=false;
                 for(int attempt=0;attempt<16 && !presented;++attempt) {
                     DwmFlush(); pump(12); p.tick(s); presented=p.selectionShownBy(ai->id(),GetTickCount());
                 }
                 check(presented,"compositor evidence for replacement selection");
+                check(!p.selectionShownBy(ai->id(),beforeReplacement),"an earlier release cannot commit a replacement shown later");
                 p.hide(); check(!p.visible(),"panel hidden");
             }
             ShowWindow(b,SW_SHOWMINNOACTIVE);
@@ -194,7 +201,8 @@ int main() {
                 p.showPrepared();
                 bool firstFrame=false;
                 for(int attempt=0;attempt<16 && !firstFrame;++attempt) {
-                    DwmFlush(); pump(12); firstFrame=p.selectionShownBy(bi->id(),GetTickCount());
+                    DwmFlush(); pump(12); p.observeSelection(bi->id());
+                    firstFrame=p.selectionShownBy(bi->id(),GetTickCount());
                 }
                 check(firstFrame,"new selection was submitted before show without a follow-up draw");
             }
@@ -308,6 +316,13 @@ int main() {
                 check(p.draw(s) && finishMotion(closingHeights) && panelHeight()==compactHeight &&
                       std::any_of(closingHeights.begin(),closingHeights.end(),between)==animates,
                       "group collapse restores the original height with the same motion preference");
+                const float coverWidth=p.positions().size()==1?p.positions()[0].width:0;
+                check(coverWidth>0 && s.closed(bi->id()) && s.target()==ai->id() && p.updateItems(list,s) &&
+                      p.positions().size()==1 && p.positions()[0].width>coverWidth*1.5f,
+                      "replacing a portrait group cover with a landscape window repacks the same slot");
+                list[0].target=bi->target;
+                check(p.updateItems(list,s) && p.positions().size()==1 && p.positions()[0].width==coverWidth,
+                      "a changed preview target repacks the card even when its root is unchanged");
                 if(restorePointer) SetCursorPos(saved.x,saved.y);
             } else check(false,"open hover grouping mode");
             p.hide();

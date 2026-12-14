@@ -33,7 +33,7 @@ ctest --preset release
 ./tools/package.ps1
 ```
 
-`session_rules` 可以在无人值守的环境中运行。`native_checks` 需要已解锁的 Windows 11 交互桌面；测试时会短暂显示窗口，并采样测试图案的实际屏幕像素。
+`session_rules` 和 `keyboard_recovery` 都可以无人值守运行。后者模拟键盘钩子失效和重新注册。`native_checks` 需要已解锁的 Windows 11 交互桌面；测试时会短暂显示窗口，并采样测试图案的实际屏幕像素。
 
 构建完成后，程序位于 `out/x64/Release/PaneFerry.exe`，便携包位于 `dist/`。如果还需要安装版，请安装 NSIS 3.13 或更高版本，将 `makensis.exe` 加入 PATH，再运行 `./tools/package.ps1 -Installer`。构建使用静态 MSVC 运行库。
 

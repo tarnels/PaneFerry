@@ -35,6 +35,8 @@ private:
     bool leftAlt_{}, rightAlt_{}, leftWin_{}, rightWin_{}, leftShift_{}, rightShift_{}, swallowUp_[256]{};
     unsigned serial_{};
     std::atomic<unsigned> activeSerial_{0};
+    bool receivedInput_{};
+    void syncKeyState();
     SwitchMode gestureMode_{SwitchMode::onRelease};
     DWORD gestureStarted_{};
     bool pinned_{};
