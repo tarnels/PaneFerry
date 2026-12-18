@@ -17,8 +17,8 @@
 namespace ferry {
 namespace {
 using Microsoft::WRL::ComPtr;
-constexpr wchar_t projectUrl[]=L"https://github.com/AnyAnq/PaneFerry";
-constexpr wchar_t releaseUrl[]=L"https://github.com/AnyAnq/PaneFerry/releases/latest";
+constexpr wchar_t projectUrl[]=L"https://github.com/tarnels/PaneFerry";
+constexpr wchar_t releaseUrl[]=L"https://github.com/tarnels/PaneFerry/releases/latest";
 struct Check { std::atomic_bool done{}; std::wstring status; bool newer{}; };
 struct State { std::array<unsigned,3> version{}; HBITMAP images[2]{}; std::shared_ptr<Check> check; };
 
@@ -40,7 +40,7 @@ void checkLatest(std::shared_ptr<Check> result,std::array<unsigned,3> current) {
     HINTERNET session=WinHttpOpen(L"PaneFerry update check",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
     HINTERNET connection=nullptr,request=nullptr;
     if(session) { WinHttpSetTimeouts(session,5000,5000,5000,5000); connection=WinHttpConnect(session,L"github.com",INTERNET_DEFAULT_HTTPS_PORT,0); }
-    if(connection) request=WinHttpOpenRequest(connection,L"GET",L"/AnyAnq/PaneFerry/releases/latest",nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
+    if(connection) request=WinHttpOpenRequest(connection,L"GET",L"/tarnels/PaneFerry/releases/latest",nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
     DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     DWORD status=0, bytes=sizeof(status); wchar_t location[2048]{}; DWORD locationBytes=sizeof(location);
     bool ok=request && WinHttpSetOption(request,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy)) &&
