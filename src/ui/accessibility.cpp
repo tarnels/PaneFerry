@@ -32,7 +32,7 @@ public:
         auto* p=live(); if(!valid(p,v))return E_INVALIDARG;
         if(v.lVal==0) return string(out,p->showingGroup_?p->groupName_+L"，组内窗口":L"PaneFerry，窗口切换");
         auto i=v.lVal-1; const auto& w=p->items_[i];
-        auto name=w.title+L"，"+w.app;
+        auto name=p->cardTitle(i)+L"，"+w.app;
         if(p->groupSizes_[i]>1) name+=L"，"+std::to_wstring(p->groupSizes_[i])+L" 个窗口";
         return string(out,name);
     }
@@ -93,8 +93,12 @@ public:
                 std::wstring description=p->hoverGroups_?L"悬停在下方展开，空格查看组":L"空格查看组";
                 return string(out,description+L"，Del 关闭组内全部窗口，Shift+Del 确认结束组内进程，Shift+F10 打开窗口菜单");
             }
-            return string(out,i>=p->mainCount_?L"右键打开窗口菜单，可关闭窗口或结束进程":
-                L"Del 关闭窗口，Shift+Del 确认结束进程，Shift+F10 打开窗口菜单");
+            std::wstring description=i>=p->mainCount_?L"右键打开窗口菜单，可关闭窗口或结束进程":
+                L"Del 关闭窗口，Shift+Del 确认结束进程，Shift+F10 打开窗口菜单";
+            const auto& w=p->items_[i];
+            if(p->isGroupChild(i) || !w.alias.empty()) description+=L"，可在菜单中设置窗口别名";
+            if(!w.alias.empty()) description+=L"。原标题："+w.title;
+            return string(out,description);
         }
         if(p->showingGroup_) return string(out,L"Tab 浏览，Enter 切换，退格返回，Esc 取消");
         return string(out,p->pinnedHint_?L"Tab 浏览，Enter 切换，Esc 取消":L"Tab 浏览，松开 Alt 切换，Esc 取消");

@@ -47,6 +47,7 @@ public:
     bool relayout();
     int slotAt(POINT point) const;
     Id slotId(int slot) const;
+    bool isGroupChild(int slot) const;
     POINT menuAnchor(int slot) const;
     void dispatchPendingClick(DWORD start,DWORD release);
     HWND handle() const { return hwnd_; }
@@ -69,6 +70,7 @@ private:
     float frameHeight() const;
     float frameBottom() const { return frameHeight()-51.f; }
     float slotBottom(int slot) const;
+    const std::wstring& cardTitle(int slot) const;
     void text(const std::wstring&,D2D1_RECT_F,IDWriteTextFormat*,D2D1_COLOR_F);
     ID2D1Bitmap* icon(HICON h);
     HWND hwnd_{},owner_{},tooltip_{};
@@ -121,7 +123,7 @@ private:
     std::vector<float> aspects_;
     std::vector<CardPosition> positions_;
     std::vector<int> groupSizes_;
-    std::wstring groupName_;
+    std::wstring groupName_, inlineAppKey_;
     int mainCount_{},inlineParent_=-1;
     float overviewScroll_{};
     bool showingGroup_{}, hoverGroups_{};

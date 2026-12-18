@@ -2,6 +2,7 @@
 #include "app/preferences.h"
 #include "app/about.h"
 #include "ui/panel.h"
+#include "../../resources/window_alias.h"
 #include <shellapi.h>
 #include <windowsx.h>
 #include <wtsapi32.h>
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <optional>
 
 namespace ferry {
 namespace {
@@ -29,8 +31,46 @@ constexpr UINT TrayMessage=WM_APP+10;
 constexpr UINT_PTR CatalogTimer=1, ShowTimer=2, FrameTimer=3, RecoveryTimer=4;
 constexpr UINT RecoveryDelay=5000;
 constexpr DWORD HoldDelay=60; // Above the 35 ms quick-gesture fixture, rechecked against grid/preview latency.
+struct AliasEdit {
+    const Window& window;
+    HWND& handle;
+    std::wstring result;
+
+    static INT_PTR CALLBACK dialogProc(HWND dialog,UINT message,WPARAM w,LPARAM l) {
+        constexpr int MaxAliasLength=80;
+        if(message==WM_INITDIALOG) {
+            auto& edit=*reinterpret_cast<AliasEdit*>(l);
+            SetWindowLongPtrW(dialog,DWLP_USER,l);
+            edit.handle=dialog;
+            const auto title=L"原标题："+edit.window.title;
+            SetDlgItemTextW(dialog,IDC_ALIAS_TITLE,title.c_str());
+            SendDlgItemMessageW(dialog,IDC_ALIAS_NAME,EM_SETLIMITTEXT,MaxAliasLength,0);
+            SetDlgItemTextW(dialog,IDC_ALIAS_NAME,edit.window.alias.c_str());
+            SetForegroundWindow(dialog);
+            return TRUE;
+        }
+        auto* edit=reinterpret_cast<AliasEdit*>(GetWindowLongPtrW(dialog,DWLP_USER));
+        if(!edit) return FALSE;
+        if(message==WM_COMMAND && LOWORD(w)==IDOK) {
+            wchar_t name[MaxAliasLength+1]{};
+            GetDlgItemTextW(dialog,IDC_ALIAS_NAME,name,static_cast<int>(std::size(name)));
+            const std::wstring_view value=name;
+            const auto start=value.find_first_not_of(L" \t\r\n");
+            if(start!=std::wstring_view::npos)
+                edit->result=value.substr(start,value.find_last_not_of(L" \t\r\n")-start+1);
+            EndDialog(dialog,IDOK);
+            return TRUE;
+        }
+        if((message==WM_COMMAND && LOWORD(w)==IDCANCEL) || message==WM_CLOSE) {
+            EndDialog(dialog,IDCANCEL);
+            return TRUE;
+        }
+        if(message==WM_NCDESTROY) edit->handle=nullptr;
+        return FALSE;
+    }
+};
 struct App {
-    HWND host{},origin{};
+    HWND host{},origin{},aliasDialog{};
     Id originRoot{};
     HANDLE frameClock{};
     BinderTrace trace; Catalog catalog; Panel panel; Keyboard keyboard; Session session;
@@ -94,6 +134,7 @@ struct App {
         return true;
     }
     void end() {
+        if(aliasDialog) EndDialog(aliasDialog,IDCANCEL);
         if(keyboard.menuOpen) EndMenu();
         keyboard.panelOpen=false; keyboard.requestedPin=0; keyboard.closingOrigin=nullptr;
         keyboard.dismiss(chord);
@@ -179,8 +220,8 @@ struct App {
             if(!panel.draw(session) || !panel.tick(session,true) || !scheduleFrame()) pause();
         }
     }
-    void redrawItems() {
-        if(panel.updateItems(snapshot,session)) redraw(true);
+    void redrawItems(bool reveal=true) {
+        if(panel.updateItems(snapshot,session)) redraw(reveal);
         else pause();
     }
     bool reconcile() {
@@ -193,7 +234,9 @@ struct App {
             else if(w.closeRequested && live.target!=w.root && live.target!=w.target) {
                 finish(w.id()); return false;
             }
-            else if(live.target!=w.target || live.title!=w.title) { w=std::move(live); dirty=true; }
+            else if(live.target!=w.target || live.title!=w.title || live.alias!=w.alias) {
+                w=std::move(live); dirty=true;
+            }
         }
         if(!session.active()) { end(); return false; }
         if(dirty && panel.visible()) redrawItems();
@@ -304,7 +347,7 @@ struct App {
             if(key==Key::back && session.leaveGroup()) changeGroupView();
             if(key==Key::groupMenu) {
                 panel.reveal(session.selected());
-                groupingMenu(session.selected(),panel.menuAnchor(session.selected()));
+                windowMenu(session.selected(),panel.menuAnchor(session.selected()));
             }
             return;
         }
@@ -516,12 +559,19 @@ struct App {
         if(modal && session.active()) finish(modal);
         queueRefresh();
     }
-    void groupingMenu(int slot,POINT pt) {
+    void windowMenu(int slot,POINT pt) {
         const auto targets=actionTargets(slot,panel.slotId(slot));
         if(targets.empty()) return;
         const bool group=targets.size()>1;
-        const auto& appKey=targets.front().appKey;
+        const auto& window=targets.front();
+        const auto& appKey=window.appKey;
+        const bool canAlias=!group && (panel.isGroupChild(slot) || !window.alias.empty());
+        constexpr UINT EditAlias=6;
         HMENU popup=CreatePopupMenu(); if(!popup) return;
+        if(canAlias) {
+            AppendMenuW(popup,MF_STRING,EditAlias,window.alias.empty()?L"设置窗口别名…":L"编辑窗口别名…");
+            AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+        }
         AppendMenuW(popup,MF_STRING,4,group?L"关闭组内全部窗口\tDel":L"关闭窗口\tDel");
         AppendMenuW(popup,MF_STRING,5,group?L"结束组内进程…\tShift+Del":L"结束进程…\tShift+Del");
         const auto current=appKey.empty()?AppGrouping::followDefault:appGrouping(appKey.c_str());
@@ -542,13 +592,30 @@ struct App {
         const auto cmd=TrackPopupMenuEx(popup,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,host,nullptr);
         DestroyMenu(popup);
         PostMessageW(host,WM_NULL,0,0);
+        std::optional<std::wstring> alias;
+        if(cmd==EditAlias && chord==serial && session.active()) {
+            Window live;
+            if(catalog.resolve(window,live)) {
+                AliasEdit edit{live,aliasDialog,{}};
+                const auto result=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDD_WINDOW_ALIAS),
+                    panel.handle(),AliasEdit::dialogProc,reinterpret_cast<LPARAM>(&edit));
+                if(result==IDOK) alias=std::move(edit.result);
+                else if(result==-1) MessageBoxW(host,L"无法打开窗口别名编辑框。",L"PaneFerry",MB_ICONWARNING);
+            }
+        }
         const bool changed=cmd>=1 && cmd<=3 && cmd!=1+static_cast<int>(current);
         const bool saved=changed && saveAppGrouping(appKey.c_str(),static_cast<AppGrouping>(cmd-1));
         if(changed && !saved) MessageBoxW(host,L"无法保存此应用的分组方式。",L"PaneFerry",MB_ICONWARNING);
         restoreFront(front);
         keyboard.menuOpen=false;
         if(chord!=serial) return;
-        if(cmd==4 || cmd==5) {
+        if(alias && panelReady()) {
+            auto item=std::find_if(snapshot.begin(),snapshot.end(),[&](const Window& w){return w.root==window.root;});
+            if(item!=snapshot.end() && catalog.setAlias(*item,*alias)) {
+                item->alias=std::move(*alias);
+                redrawItems(false);
+            }
+        } else if(cmd==4 || cmd==5) {
             if(panelReady()) windowAction(targets,cmd==5);
         }
         else if(saved && panelReady()) {
@@ -701,15 +768,18 @@ struct App {
                 if(a->panelReady() && a->session.leaveGroup()) a->changeGroupView();
                 return 0;
             case PanelContext:
-                a->groupingMenu(static_cast<int>(w),{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
+                a->windowMenu(static_cast<int>(w),{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
                 return 0;
-            case PanelHoverGroup:
-                if(a->session.active() && a->panel.visible() && !a->keyboard.menuOpen) {
-                    const auto result=a->panel.showInlineGroup(static_cast<int>(w),a->snapshot,a->session);
+            case PanelHoverGroup: {
+                const int slot=static_cast<int>(w);
+                const Id expected=a->panel.slotId(slot);
+                if(expected && a->panelReady() && a->panel.slotId(slot)==expected) {
+                    const auto result=a->panel.showInlineGroup(slot,a->snapshot,a->session);
                     if(FAILED(result)) a->pause();
                     else if(result==S_OK) a->redraw();
                 }
                 return 0;
+            }
             case PanelLayout:
                 if(a->panel.visible() && a->session.active()) {
                     if(w && !a->panel.relayout()) a->pause();

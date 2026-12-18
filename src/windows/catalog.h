@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,7 +12,7 @@ namespace ferry {
 struct Window {
     HWND root{}, target{};
     DWORD pid{}, thread{};
-    std::wstring title, app, appKey;
+    std::wstring title, app, appKey, alias;
     HICON icon{}; // borrowed class or shared system icon
     bool closeRequested{};
     Id id() const { return reinterpret_cast<Id>(root); }
@@ -28,11 +29,18 @@ public:
     std::wstring_view switchableApp(Id foreground) const;
     bool eligible(HWND hwnd) const;
     bool resolve(const Window& saved, Window& live) const;
+    bool setAlias(const Window& window, std::wstring alias);
     bool onDesktop(HWND hwnd) const;
     bool activate(const Window& window) const;
 private:
+    std::wstring aliasFor(const Window& window) const;
+    struct WindowAlias {
+        DWORD pid, thread;
+        std::wstring name;
+    };
     Microsoft::WRL::ComPtr<IVirtualDesktopManager> desktop_;
     std::vector<HWND> history_;
     std::vector<Window> windows_;
+    std::map<HWND,WindowAlias> aliases_;
 };
 }

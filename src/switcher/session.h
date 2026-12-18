@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -32,6 +33,7 @@ public:
     void groupBy(std::span<const Id> order, std::span<const std::wstring_view> appKeys);
     bool inGroup() const { return expanded_ >= 0; }
     std::span<const Id> groupMembers(int slot) const;
+    std::wstring_view groupKey(int slot) const;
     int groupSize(int slot) const;
     int windowCount() const;
     bool enterGroup(int slot);
@@ -47,6 +49,7 @@ private:
     struct Group {
         std::vector<Id> members;
         Id representative;
+        std::wstring appKey;
     };
     std::vector<Id> slots_;
     std::vector<Group> groups_;

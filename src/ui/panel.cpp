@@ -322,8 +322,8 @@ bool Panel::open(HMONITOR monitor,const std::vector<Window>& windows,const Sessi
 }
 void Panel::showPrepared() { ShowWindow(hwnd_,SW_SHOWNOACTIVATE); }
 HRESULT Panel::showInlineGroup(int slot,const std::vector<Window>& windows,const Session& s) {
-    if(!hoverGroups_ || s.groupSize(slot)<2) slot=-1;
-    if(inlineParent_==slot) return S_FALSE;
+    if(!hoverGroups_ || s.groupSize(slot)<2 || inlineAppKey_==s.groupKey(slot)) return S_FALSE;
+    cancelGroupHover();
     GroupMotion next;
     if(motion_ && visible() && GetWindowRect(hwnd_,&next.fromBounds)) {
         next.fromCards.reserve(mainCount_);
@@ -331,24 +331,36 @@ HRESULT Panel::showInlineGroup(int slot,const std::vector<Window>& windows,const
         next.progress=0;
     }
     groupMotion_=std::move(next);
-    if(inlineParent_<0) overviewScroll_=scroll_;
-    else if(slot<0) scroll_=overviewScroll_;
-    inlineParent_=slot;
+    if(inlineAppKey_.empty()) overviewScroll_=scroll_;
+    inlineAppKey_=s.groupKey(slot);
     return updateItems(windows,s,true)?S_OK:E_FAIL;
 }
 bool Panel::updateItems(const std::vector<Window>& windows,const Session& s,bool moveInline) {
     const int oldCount=static_cast<int>(items_.size());
+    const int oldParent=inlineParent_;
     const int nextMain=static_cast<int>(s.slots().size());
     const bool viewChanged=showingGroup_!=s.inGroup() || mainCount_!=nextMain;
     showingGroup_=s.inGroup();
     mainCount_=nextMain;
     if(viewChanged) {
         cancelGroupHover();
-        inlineParent_=-1; clearPreviews(); items_.clear(); availability_.clear(); aspects_.clear();
+        clearPreviews(); items_.clear(); availability_.clear(); aspects_.clear();
         if(tooltip_) SendMessageW(tooltip_,TTM_POP,0,0);
         scroll_=0; hover_=lastSelected_=oldSelected_=-1; paintId_=0; observedAt_.reset();
     }
-    if(inlineParent_>=0 && s.groupSize(inlineParent_)<2) { inlineParent_=-1; scroll_=overviewScroll_; }
+    inlineParent_=-1;
+    if(!showingGroup_ && !inlineAppKey_.empty()) {
+        for(int i=0;i<mainCount_;++i) {
+            if(s.groupKey(i)==inlineAppKey_ && s.groupSize(i)>1) {
+                inlineParent_=i;
+                break;
+            }
+        }
+        if(inlineParent_<0) {
+            inlineAppKey_.clear();
+            scroll_=overviewScroll_;
+        }
+    }
     const auto members=s.groupMembers(inlineParent_);
     valid_=s.slots();
     valid_.insert(valid_.end(),members.begin(),members.end());
@@ -378,7 +390,7 @@ bool Panel::updateItems(const std::vector<Window>& windows,const Session& s,bool
     }
     groupName_=showingGroup_ && s.active()?items_[s.selected()].app:L"";
     previewDirty_=true;
-    if(viewChanged || moveInline || aspectChanged || oldCount!=static_cast<int>(items_.size())) {
+    if(viewChanged || moveInline || aspectChanged || oldParent!=inlineParent_ || oldCount!=static_cast<int>(items_.size())) {
         ++generation_;
         if(visible()) {
             if(moveInline && groupMotion_.active()) {
@@ -411,6 +423,7 @@ void Panel::hide() {
     if(hwnd_ && GetCapture()==hwnd_) ReleaseCapture();
     groupMotion_={};
     inlineParent_=-1;
+    inlineAppKey_.clear();
     if(tooltip_) SendMessageW(tooltip_,TTM_POP,0,0);
     if(hwnd_) ShowWindow(hwnd_,SW_HIDE);
     clearPreviews(); items_.clear(); valid_.clear(); availability_.clear(); icons_.clear(); paintId_=0; observedAt_.reset();
@@ -419,6 +432,10 @@ void Panel::hide() {
 }
 void Panel::text(const std::wstring& str,D2D1_RECT_F r,IDWriteTextFormat* f,Color color) {
     brush_->SetColor(color); dc_->DrawTextW(str.c_str(),static_cast<UINT32>(str.size()),f,r,brush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+const std::wstring& Panel::cardTitle(int slot) const {
+    const auto& window=items_[slot];
+    return groupSizes_[slot]>1 || window.alias.empty()?window.title:window.alias;
 }
 ID2D1Bitmap* Panel::icon(HICON h) {
     if(!wic_ || !h) return nullptr;
@@ -520,7 +537,7 @@ bool Panel::draw(const Session& s,UINT presentFlags) {
         }
         const float titleLeft=compact?left:left+32;
         const float titleRight=r.right-(compact && !selected?13.f:34.f);
-        text(items_[i].title,{titleLeft,r.bottom-49,titleRight,r.bottom-24},title_.Get(),valid?c.ink:c.muted);
+        text(cardTitle(i),{titleLeft,r.bottom-49,titleRight,r.bottom-24},title_.Get(),valid?c.ink:c.muted);
         const bool grouped=groupSizes_[i]>1;
         const float appLeft=left+(compact?21.f:32.f);
         const float appRight=r.right-(grouped?84.f:15.f);
@@ -774,12 +791,19 @@ void Panel::updateCloseButton() {
 void Panel::hover(int i) {
     hover_=i;
     if(!tooltip_) return;
-    tipText_=i>=0 && i<static_cast<int>(items_.size())?items_[i].title+L"  ·  "+items_[i].app:L"";
-    const bool group=i>=0 && i<static_cast<int>(groupSizes_.size()) && groupSizes_[i]>1;
-    if(closeTarget_ && closeTarget_==slotId(i) && PtInRect(&closeBounds_,lastPointer_))
-        tipText_=group?L"关闭组内全部 "+std::to_wstring(groupSizes_[i])+L" 个窗口":L"关闭此窗口";
-    else if(group)
-        tipText_+=L"  ·  "+std::to_wstring(groupSizes_[i])+(hoverGroups_?L" 个窗口，悬停展开":L" 个窗口，点击查看");
+    tipText_.clear();
+    if(slotId(i)) {
+        const auto& window=items_[i];
+        const bool group=groupSizes_[i]>1;
+        if(closeTarget_==slotId(i) && PtInRect(&closeBounds_,lastPointer_))
+            tipText_=group?L"关闭组内全部 "+std::to_wstring(groupSizes_[i])+L" 个窗口":L"关闭此窗口";
+        else {
+            tipText_=cardTitle(i)+L"  ·  "+window.app;
+            if(group)
+                tipText_+=L"  ·  "+std::to_wstring(groupSizes_[i])+(hoverGroups_?L" 个窗口，悬停展开":L" 个窗口，点击查看");
+            else if(!window.alias.empty()) tipText_+=L"\n原标题："+window.title;
+        }
+    }
     TOOLINFOW tool{sizeof(tool)}; tool.hwnd=hwnd_; tool.uId=1; tool.lpszText=tipText_.data();
     SendMessageW(tooltip_,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&tool));
 }
@@ -814,29 +838,16 @@ void Panel::mouseMoved(POINT point) {
     const bool changed=slot!=hover_;
     if(changed) hover(slot);
     updateCloseButton();
-    int group=-1;
-    if(hoverGroups_ && !showingGroup_) {
-        if(slot>=0 && slot<mainCount_ && groupSizes_[slot]>1 &&
-           (slot==inlineParent_ || (!pressedClose_ && closeSlotAt(point)<0))) group=slot;
-        else if(inlineParent_>=0) {
-            const float x=point.x*96.f/dpi_,y=point.y*96.f/dpi_;
-            const auto parent=card(inlineParent_);
-            const auto members=inlineBounds();
-            const float end=std::max(members.top,std::min(slotBottom(mainCount_),members.bottom)+5.f);
-            // The gaps between the parent and its members are part of the hover target.
-            if(slot>=mainCount_ || (slot<0 && x>=pad_-5 && x<=width_-pad_+5 &&
-               y>=std::max(top_,parent.top) && y<=std::min(frameBottom(),end))) group=inlineParent_;
-        }
-    }
+    const int group=hoverGroups_ && slot>=0 && slot<mainCount_ && slot!=inlineParent_ &&
+        groupSizes_[slot]>1 && !pressedClose_ && closeSlotAt(point)<0?slot:-1;
     if(group!=pendingGroup_) {
         cancelGroupHover();
-        if(group>=0 && group!=inlineParent_ && SetTimer(hwnd_,GroupHoverTimer,GroupHoverMs,nullptr)) {
+        if(group>=0 && SetTimer(hwnd_,GroupHoverTimer,GroupHoverMs,nullptr)) {
             pendingGroup_=group;
             groupHoverSince_=GetTickCount64();
         }
     }
-    if(group<0 && inlineParent_>=0) SendMessageW(owner_,PanelHoverGroup,static_cast<WPARAM>(-1),0);
-    else if(changed) PostMessageW(owner_,PanelLayout,0,0);
+    if(changed) PostMessageW(owner_,PanelLayout,0,0);
 }
 void Panel::dispatchPendingClick(DWORD start,DWORD release) {
     // A posted Alt-up can overtake an earlier hardware click in the UI queue.
@@ -859,6 +870,9 @@ int Panel::slotAt(POINT p) const {
 }
 Id Panel::slotId(int slot) const {
     return slot>=0 && slot<static_cast<int>(valid_.size())?valid_[slot]:0;
+}
+bool Panel::isGroupChild(int slot) const {
+    return slotId(slot) && (showingGroup_ || slot>=mainCount_);
 }
 int Panel::closeSlotAt(POINT client) const {
     const int slot=slotAt(client);
@@ -933,8 +947,7 @@ LRESULT CALLBACK Panel::proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             if(p->pressedClose_ && GetCapture()==hwnd) ReleaseCapture();
             p->trackingPointer_=false; p->hover(-1);
             p->updateCloseButton();
-            if(p->inlineParent_>=0) SendMessageW(p->owner_,PanelHoverGroup,static_cast<WPARAM>(-1),0);
-            else PostMessageW(p->owner_,PanelLayout,0,0);
+            PostMessageW(p->owner_,PanelLayout,0,0);
             return 0;
         case WM_MOUSEWHEEL:
             p->previewDirty_=true; p->scroll_=std::clamp(p->scroll_-GET_WHEEL_DELTA_WPARAM(w)*.8f,0.f,p->maxScroll_);

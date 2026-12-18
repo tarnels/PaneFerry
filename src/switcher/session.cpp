@@ -131,12 +131,13 @@ void Session::groupBy(std::span<const Id> order, std::span<const std::wstring_vi
                 auto [group, inserted] = byApp.try_emplace(appKeys[i], groups_.size());
                 if (!inserted) {
                     auto& existing = groups_[group->second];
+                    if (existing.members.size()==1) existing.appKey=appKeys[i];
                     existing.members.push_back(id);
                     if (id == chosen) existing.representative = id;
                     continue;
                 }
             }
-            groups_.push_back({{id}, id});
+            groups_.push_back({{id}, id, {}});
         }
         if (groups_.size() == order.size()) groups_.clear();
     }
@@ -152,6 +153,10 @@ void Session::groupBy(std::span<const Id> order, std::span<const std::wstring_vi
 std::span<const Id> Session::groupMembers(int slot) const {
     if (inGroup() || slot < 0 || slot >= static_cast<int>(groups_.size())) return {};
     return groups_[slot].members;
+}
+std::wstring_view Session::groupKey(int slot) const {
+    if (inGroup() || slot < 0 || slot >= static_cast<int>(groups_.size())) return {};
+    return groups_[slot].appKey;
 }
 int Session::groupSize(int slot) const {
     const auto members = groupMembers(slot);

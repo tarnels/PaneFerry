@@ -133,9 +133,34 @@ bool Catalog::resolve(const Window& saved, Window& live) const {
     if (!eligible(saved.root) || GetWindowThreadProcessId(saved.root,&pid)!=saved.thread || pid!=saved.pid) return false;
     live = saved;
     resolveTarget(live);
+    live.alias=aliasFor(live);
+    return true;
+}
+std::wstring Catalog::aliasFor(const Window& window) const {
+    auto alias=aliases_.find(window.root);
+    if(alias!=aliases_.end() && alias->second.pid==window.pid && alias->second.thread==window.thread)
+        return alias->second.name;
+    return {};
+}
+bool Catalog::setAlias(const Window& window, std::wstring alias) {
+    DWORD pid{};
+    if(!eligible(window.root) || GetWindowThreadProcessId(window.root,&pid)!=window.thread || pid!=window.pid)
+        return false;
+    if(alias.empty()) aliases_.erase(window.root);
+    else aliases_.insert_or_assign(window.root,WindowAlias{window.pid,window.thread,alias});
+    for(auto& item:windows_)
+        if(item.root==window.root && item.pid==window.pid && item.thread==window.thread) {
+            item.alias=std::move(alias);
+            break;
+        }
     return true;
 }
 void Catalog::refresh() {
+    std::erase_if(aliases_,[](const auto& entry) {
+        DWORD pid{};
+        const DWORD thread=GetWindowThreadProcessId(entry.first,&pid);
+        return !thread || thread!=entry.second.thread || pid!=entry.second.pid;
+    });
     std::vector<HWND> order;
     EnumWindows([](HWND h, LPARAM p)->BOOL {
         reinterpret_cast<std::vector<HWND>*>(p)->push_back(h); return TRUE;
@@ -174,6 +199,7 @@ void Catalog::refresh() {
     }
     for (auto& w : fresh) {
         resolveTarget(w);
+        w.alias=aliasFor(w);
         if(!w.icon) w.icon = reinterpret_cast<HICON>(GetClassLongPtrW(w.root,GCLP_HICONSM));
         if (!w.icon) w.icon = reinterpret_cast<HICON>(GetClassLongPtrW(w.root,GCLP_HICON));
         if (!w.icon) w.icon = LoadIconW(nullptr,IDI_APPLICATION);
@@ -189,6 +215,7 @@ void Catalog::foreground(HWND h) {
     std::erase(history_,h); history_.insert(history_.begin(),h);
 }
 void Catalog::destroyed(HWND h) {
+    aliases_.erase(h);
     if (std::erase(history_,h)) std::erase_if(windows_,[h](const auto& w){return w.root==h;});
 }
 bool Catalog::activate(const Window& saved) const {

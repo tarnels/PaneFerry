@@ -1,6 +1,6 @@
 # PaneFerry 代码地图
 
-更新于 2026-12-13。依据源码、CMake 配置和 codebase 代码索引整理；结构调整时应同步更新。
+更新于 2026-12-14。依据源码、CMake 配置和 codebase 代码索引整理；结构调整时应同步更新。
 
 PaneFerry 是 Windows x64 原生窗口切换器，使用 C++20、Win32 和 CMake。程序由 `app` 协调输入、窗口目录、切换状态与图形面板；`session` 单独构建为静态库。
 
@@ -12,7 +12,7 @@ PaneFerry 是 Windows x64 原生窗口切换器，使用 C++20、Win32 和 CMake
 | [src/app/preferences.cpp](src/app/preferences.cpp) | 读取和保存快捷键、主题、分组、显示器及开机启动设置。 |
 | [src/app/about.cpp](src/app/about.cpp)、[version.h](src/app/version.h) | 关于对话框、更新检查和版本解析。 |
 | [src/input/keyboard.cpp](src/input/keyboard.cpp) | 独立线程上的低级键盘钩子，识别快捷键并向主窗口发送输入消息。 |
-| [src/windows/catalog.cpp](src/windows/catalog.cpp) | 枚举和筛选当前桌面窗口，维护前台历史、应用身份并激活窗口。 |
+| [src/windows/catalog.cpp](src/windows/catalog.cpp) | 枚举和筛选当前桌面窗口，维护前台历史、应用身份和当前窗口的别名，并负责激活窗口。 |
 | [src/switcher/session.cpp](src/switcher/session.cpp) | 切换会话的选择、导航、分组、关闭处理及卡片行布局规则。 |
 | [src/ui/panel.cpp](src/ui/panel.cpp) | 面板窗口、布局、绘制、缩略图、动画和鼠标交互。 |
 | [src/ui/accessibility.cpp](src/ui/accessibility.cpp) | 面板的 `IAccessible` 无障碍接口。 |

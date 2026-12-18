@@ -45,6 +45,14 @@ bool hoverClose(HWND panel,IAccessible* grid,long child,LPARAM& point) {
     ScreenToClient(panel,&cursor); point=MAKELPARAM(cursor.x,cursor.y);
     SendMessageW(panel,WM_MOUSEMOVE,0,point); return true;
 }
+bool showsAlias(IAccessible* grid,long child,const wchar_t* alias,const wchar_t* title) {
+    VARIANT item{}; item.vt=VT_I4; item.lVal=child;
+    BSTR name{},description{};
+    const bool shown=grid && grid->get_accName(item,&name)==S_OK && name && wcsstr(name,alias) &&
+        grid->get_accDescription(item,&description)==S_OK && description && wcsstr(description,title);
+    SysFreeString(name); SysFreeString(description);
+    return shown;
+}
 }
 int main() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -104,6 +112,20 @@ int main() {
               "an untitled modal keeps its owner's title");
         DestroyWindow(modal); EnableWindow(a,TRUE); catalog.foreground(a); catalog.foreground(b); catalog.refresh();
         ai=find(a); bi=find(b); check(ai!=catalog.windows().end() && bi==catalog.windows().begin() && bi<ai,"foreground MRU");
+        if(ai!=catalog.windows().end() && bi!=catalog.windows().end()) {
+            const Window savedA=*ai,savedB=*bi;
+            SetWindowTextW(b,savedA.title.c_str());
+            check(catalog.setAlias(savedA,L"主项目") && catalog.setAlias(savedB,L"样例项目"),"name two windows independently");
+            catalog.refresh(); ai=find(a); bi=find(b);
+            check(ai!=catalog.windows().end() && bi!=catalog.windows().end() && ai->title==bi->title &&
+                  ai->alias==L"主项目" && bi->alias==L"样例项目","aliases survive refresh for windows with identical titles");
+            SetWindowTextW(b,savedB.title.c_str());
+            check(catalog.setAlias(savedA,L"") && catalog.resolve(savedB,live) &&
+                  live.title==savedB.title && live.alias==L"样例项目","clearing one alias and renaming the other window preserve the other alias");
+            catalog.setAlias(savedB,L"");
+            check(bi!=catalog.windows().end() && bi->alias.empty(),"clearing an alias restores the title in the catalog");
+            catalog.refresh(); ai=find(a); bi=find(b);
+        }
         Panel p; bool graphics=p.create(a); check(graphics,"D3D11 DComp D2D swap chain and hidden draw");
         if(graphics && ai!=catalog.windows().end() && bi!=catalog.windows().end()) {
             std::vector<Window> list{*ai,*bi}; Session s; s.begin({ai->id(),bi->id()},ai->id(),false);
@@ -207,6 +229,7 @@ int main() {
                 check(firstFrame,"new selection was submitted before show without a follow-up draw");
             }
             p.hide(); ShowWindow(b,SW_RESTORE);
+            list[1].alias=L"样例项目";
             s.begin({ai->id(),bi->id()},ai->id(),false);
             const Id order[]{ai->id(),bi->id()};
             const std::wstring_view keys[]{ai->appKey,bi->appKey}; s.groupBy(order,keys);
@@ -234,6 +257,8 @@ int main() {
                       SUCCEEDED(AccessibleObjectFromWindow(p.handle(),static_cast<DWORD>(OBJID_CLIENT),IID_PPV_ARGS(&detail))) &&
                       detail->get_accChildCount(&children)==S_OK && children==2,"group detail exposes both windows and refreshes accessibility");
                 check(p.slotId(0)==ai->id() && p.slotId(1)==bi->id(),"both group detail cards have their own close target");
+                check(p.isGroupChild(1) && showsAlias(detail.Get(),2,L"样例项目",L"PaneFerry test B"),
+                      "group detail exposes the alias and original title");
                 item.lVal=CHILDID_SELF;
                 check(detail && detail->accDoDefaultAction(item)==S_OK && wentBack,"accessible return action reaches the panel host");
             } else check(false,"open grouped view");
@@ -276,10 +301,10 @@ int main() {
                     return p.tick(s);
                 };
                 const auto compactHeight=panelHeight();
-                check(heldHover && requestedGroup==0 && p.showInlineGroup(requestedGroup,list,s)==S_OK && p.draw(s),
-                      "sustained hover expands a row in the overview");
-                check(p.showInlineGroup(requestedGroup,list,s)==S_FALSE,"repeated hover needs no redraw and is not a layout failure");
-                std::vector<LONG> openingHeights, closingHeights;
+                check(heldHover && requestedGroup==0,"sustained hover requests expansion");
+                check(p.showInlineGroup(0,list,s)==S_OK && p.draw(s),"group expands a row in the overview");
+                check(p.showInlineGroup(0,list,s)==S_FALSE,"repeated hover needs no redraw and is not a layout failure");
+                std::vector<LONG> openingHeights;
                 check(finishMotion(openingHeights),"group opening frames present");
                 const auto expandedHeight=panelHeight();
                 BOOL motion=TRUE; SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&motion,0);
@@ -294,6 +319,9 @@ int main() {
                 check(SUCCEEDED(AccessibleObjectFromWindow(p.handle(),static_cast<DWORD>(OBJID_CLIENT),IID_PPV_ARGS(&inlineGrid))) &&
                       inlineGrid->get_accChildCount(&children)==S_OK && children==3 &&
                       inlineGrid->accLocation(&cx,&cy,&cw,&ch,child)==S_OK && ch>0,"in-place members are accessible cards");
+                check(!p.isGroupChild(0) && p.isGroupChild(2) &&
+                      showsAlias(inlineGrid.Get(),3,L"样例项目",L"PaneFerry test B"),
+                      "inline child exposes the alias and original title independently of its cover");
                 POINT hit{cx+cw/2,cy+ch/2}; ScreenToClient(p.handle(),&hit);
                 requestedGroup=-2;
                 SendMessageW(p.handle(),WM_MOUSEMOVE,0,MAKELPARAM(hit.x,hit.y));
@@ -310,22 +338,45 @@ int main() {
                 SendMessageW(p.handle(),WM_LBUTTONDOWN,MK_LBUTTON,closePoint);
                 SendMessageW(p.handle(),WM_LBUTTONUP,0,closePoint);
                 check(closedSlot==2 && closedWindow==bi->id(),"inline child close uses the child slot even when it shares the cover window");
+                requestedGroup=-2;
+                SendMessageW(p.handle(),WM_MOUSEMOVE,0,MAKELPARAM(x,LONG(25*scale)));
                 SendMessageW(p.handle(),WM_MOUSELEAVE,0,0);
-                check(requestedGroup==-1 && p.showInlineGroup(requestedGroup,list,s)==S_OK && p.slotId(1)==0,
-                      "leaving the panel removes its inline members");
-                check(p.draw(s) && finishMotion(closingHeights) && panelHeight()==compactHeight &&
-                      std::any_of(closingHeights.begin(),closingHeights.end(),between)==animates,
-                      "group collapse restores the original height with the same motion preference");
+                check(requestedGroup==-2 && panelHeight()==expandedHeight && p.slotId(1)==ai->id(),
+                      "moving off the group and leaving the panel keep its members visible");
                 const float coverWidth=p.positions().size()==1?p.positions()[0].width:0;
                 check(coverWidth>0 && s.closed(bi->id()) && s.target()==ai->id() && p.updateItems(list,s) &&
-                      p.positions().size()==1 && p.positions()[0].width>coverWidth*1.5f,
-                      "replacing a portrait group cover with a landscape window repacks the same slot");
+                      !p.isGroupChild(1) && p.positions().size()==1 && p.positions()[0].width>coverWidth*1.5f,
+                      "a group with one window left removes its inline row and repacks the cover");
                 list[0].target=bi->target;
                 check(p.updateItems(list,s) && p.positions().size()==1 && p.positions()[0].width==coverWidth,
                       "a changed preview target repacks the card even when its root is unchanged");
                 if(restorePointer) SetCursorPos(saved.x,saved.y);
             } else check(false,"open hover grouping mode");
             p.hide();
+
+            HWND standalone=make(L"Single"),secondA=make(L"Second group A"),secondB=make(L"Second group B");
+            const auto singleWindow=[](HWND root) {
+                Window w;
+                w.root=w.target=root;
+                return w;
+            };
+            list={singleWindow(standalone),*ai,*bi,singleWindow(secondA),singleWindow(secondB)};
+            const std::vector<Id> mixedOrder{list[0].id(),list[1].id(),list[2].id(),list[3].id(),list[4].id()};
+            const std::wstring_view mixedKeys[]{L"",L"first",L"first",L"second",L"second"};
+            s.begin(mixedOrder,ai->id(),false); s.groupBy(mixedOrder,mixedKeys);
+            const bool mixedShown=p.open(monitor,list,s,GroupDisplay::hover);
+            check(mixedShown,"open overview with two groups and a standalone window");
+            if(mixedShown) {
+                p.showPrepared();
+                check(p.showInlineGroup(1,list,s)==S_OK && p.slotId(3)==ai->id() &&
+                      p.showInlineGroup(0,list,s)==S_FALSE && p.slotId(3)==ai->id(),
+                      "a standalone card does not replace the expanded group");
+                check(s.closed(list[0].id(),true) && p.updateItems(list,s) && p.slotId(2)==ai->id(),
+                      "closing an unrelated window keeps the same application expanded when its slot moves");
+                check(p.showInlineGroup(1,list,s)==S_OK && p.slotId(2)==list[3].id() && p.slotId(3)==list[4].id() &&
+                      p.slotId(4)==0,"expanding another application replaces the previous inline row");
+            }
+            p.hide(); DestroyWindow(standalone); DestroyWindow(secondA); DestroyWindow(secondB);
         }
         p.close(); DestroyWindow(a); DestroyWindow(b);
     }
