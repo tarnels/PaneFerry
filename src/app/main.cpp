@@ -98,9 +98,7 @@ struct App {
     void refresh() {
         catalog.refresh(); const auto& all=catalog.windows();
         updateSameAppOrigin(GetForegroundWindow());
-        keyboard.single=all.size()==1?all[0].root:nullptr;
-        keyboard.singlePopup=all.size()==1?all[0].target:nullptr;
-        keyboard.count.store(static_cast<unsigned>(all.size()),std::memory_order_release);
+        keyboard.hasWindows=!all.empty();
         lastRefresh=GetTickCount();
     }
     void queueRefresh() {

@@ -1,6 +1,6 @@
 # PaneFerry
 
-PaneFerry 是一款 Windows 11 x64 原生窗口切换器。启动后，可以通过通知区域的「PaneFerry」图标打开设置。如果同时使用其他 Alt+Tab 切换器，请在同一桌面只启用其中一个。
+PaneFerry 是一款原生窗口切换器，适用于 Windows 10 22H2（内部版本 19045）和 Windows 11 的 x64 系统。Windows 10 使用纯色面板背景。启动后，可以通过通知区域的「PaneFerry」图标打开设置。如果同时使用其他 Alt+Tab 切换器，请在同一桌面只启用其中一个。
 
 | 浅色模式示意 | 深色模式示意 |
 | :---: | :---: |
@@ -8,7 +8,7 @@ PaneFerry 是一款 Windows 11 x64 原生窗口切换器。启动后，可以通
 
 项目源码采用 [GNU GPL-3.0-only](LICENSE) 许可。你可以获取、修改源码，并按许可条款重新分发。发行二进制版本时，请提供与该版本对应的完整源码和许可声明。
 
-- **安装版**：双击 `PaneFerry-0.1.4-win-x64-Setup.exe`，按向导完成安装，再从开始菜单打开 PaneFerry。程序安装在当前用户的 `%LOCALAPPDATA%\Programs\PaneFerry`，不需要管理员权限。升级时，安装器会请求正在运行的已安装版本退出；如果提示程序仍在运行，请从托盘退出后点击「重试」。要卸载，可以打开 Windows「设置 → 应用 → 安装的应用」。
+- **安装版**：双击 `PaneFerry-0.1.5-win-x64-Setup.exe`，按向导完成安装，再从开始菜单打开 PaneFerry。程序安装在当前用户的 `%LOCALAPPDATA%\Programs\PaneFerry`，不需要管理员权限。升级时，安装器会请求正在运行的已安装版本退出；如果提示程序仍在运行，请从托盘退出后点击「重试」。要卸载，可以打开 Windows「设置 → 应用」。
 - **便携版**：解压 ZIP 后双击 `PaneFerry.exe` 即可运行。如果要从便携版换成安装版，并且已经开启开机启动，请先在便携版中取消勾选并退出，再到安装版中重新勾选。两个版本共用当前用户的偏好设置。
 
 ## 使用
@@ -38,7 +38,7 @@ ctest --preset release
 ./tools/package.ps1
 ```
 
-`session_rules` 和 `keyboard_recovery` 都可以无人值守运行。后者模拟键盘钩子失效和重新注册。`native_checks` 需要已解锁的 Windows 11 交互桌面；测试时会短暂显示窗口，并采样测试图案的实际屏幕像素。
+`session_rules` 和 `keyboard_recovery` 都可以无人值守运行。后者模拟键盘钩子失效和重新注册。`native_checks` 需要已解锁的 Windows 10 22H2 或 Windows 11 交互桌面；测试时会短暂显示窗口，并采样测试图案的实际屏幕像素。
 
 构建完成后，程序位于 `out/x64/Release/PaneFerry.exe`，便携包位于 `dist/`。如果还需要安装版，请安装 NSIS 3.13 或更高版本，将 `makensis.exe` 加入 PATH，再运行 `./tools/package.ps1 -Installer`。构建使用静态 MSVC 运行库。
 

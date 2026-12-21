@@ -79,7 +79,7 @@ bool Session::begin(std::vector<Id> order, Id foreground, bool reverse) {
     slots_ = std::move(order);
     auto origin = std::find(slots_.begin(), slots_.end(), foreground);
     const int n = static_cast<int>(slots_.size());
-    if (!n || (n == 1 && origin != slots_.end())) { cancel(); return false; }
+    if (!n) return false;
     const int start = origin == slots_.end() ? (reverse ? 0 : n-1) : static_cast<int>(origin-slots_.begin());
     selected_ = cycle(start, reverse ? -1 : 1);
     mayCommit_ = active();

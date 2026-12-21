@@ -30,9 +30,10 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "PaneFerry"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Function .onInit
-    ${IfNot} ${AtLeastWin11}
+    ; Windows 10 22H2 and Windows 11 share the NT 10.0 version number.
+    ${IfNot} ${AtLeastBuild} 19045
     ${OrIfNot} ${RunningX64}
-        MessageBox MB_OK|MB_ICONSTOP "${PRODUCT_NAME} 需要 Windows 11 或更高版本的 64 位系统。" /SD IDOK
+        MessageBox MB_OK|MB_ICONSTOP "${PRODUCT_NAME} 需要 Windows 10 22H2（内部版本 19045）或更高版本的 64 位系统。" /SD IDOK
         Abort
     ${EndIf}
     SetRegView 64

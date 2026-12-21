@@ -198,7 +198,9 @@ void Panel::theme(bool slate) {
     DWM_SYSTEMBACKDROP_TYPE mat=transparent?DWMSBT_TABBEDWINDOW:DWMSBT_NONE;
     mica_=SUCCEEDED(DwmSetWindowAttribute(hwnd_,DWMWA_SYSTEMBACKDROP_TYPE,&mat,sizeof(mat))) && transparent;
     DWM_WINDOW_CORNER_PREFERENCE corner=DWMWCP_ROUND; DwmSetWindowAttribute(hwnd_,DWMWA_WINDOW_CORNER_PREFERENCE,&corner,sizeof(corner));
-    MARGINS margins{-1,-1,-1,-1}; DwmExtendFrameIntoClientArea(hwnd_,&margins);
+    // Windows 10 lacks system backdrops. Reset any previous extension when going opaque.
+    MARGINS margins=mica_ ? MARGINS{-1,-1,-1,-1} : MARGINS{};
+    if(FAILED(DwmExtendFrameIntoClientArea(hwnd_,&margins))) mica_=false;
 }
 bool Panel::layout(bool placeWindow) {
     MONITORINFOEXW m{}; m.cbSize=sizeof(m); if(!GetMonitorInfoW(monitor_,&m)) return false;

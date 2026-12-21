@@ -175,8 +175,7 @@ LRESULT CALLBACK Keyboard::callback(int code,WPARAM msg,LPARAM data) {
     if ((!k.captured_ && !k.pinned_) || newShortcut || k.activeSerial_!=k.serial_) {
         if (shortcut==noShortcut || k.bypass_==shortcut) return pass();
         HWND front = GetForegroundWindow();
-        auto n = k.count.load(std::memory_order_acquire);
-        if (!k.ready || !n || (n==1 && (front==k.single || front==k.singlePopup)) ||
+        if (!k.ready || !k.hasWindows ||
             (shortcut==sameApp && (!front || front!=k.sameAppOrigin))) {
             k.bypass_=shortcut; return passShortcut();
         }

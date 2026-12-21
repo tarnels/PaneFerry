@@ -127,6 +127,19 @@ int main() {
             catalog.refresh(); ai=find(a); bi=find(b);
         }
         Panel p; bool graphics=p.create(a); check(graphics,"D3D11 DComp D2D swap chain and hidden draw");
+        if(graphics && b) {
+            Window only;
+            only.root=only.target=b;
+            only.thread=GetWindowThreadProcessId(b,&only.pid);
+            only.title=L"PaneFerry test B";
+            Session single;
+            bool opened=single.begin({only.id()},only.id(),false) &&
+                p.open(MonitorFromWindow(b,MONITOR_DEFAULTTOPRIMARY),{only},single);
+            if(opened) p.showPrepared();
+            check(opened && p.visible() && p.tick(single) && p.positions().size()==1 &&
+                  p.slotId(0)==only.id(),"single foreground opens a one-card panel");
+            p.hide();
+        }
         if(graphics && ai!=catalog.windows().end() && bi!=catalog.windows().end()) {
             std::vector<Window> list{*ai,*bi}; Session s; s.begin({ai->id(),bi->id()},ai->id(),false);
             HMONITOR monitor=MonitorFromWindow(a,MONITOR_DEFAULTTOPRIMARY);

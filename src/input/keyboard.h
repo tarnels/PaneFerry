@@ -11,8 +11,7 @@ struct Keyboard {
     void stop();
     ~Keyboard() { stop(); }
     std::atomic_bool ready{false};
-    std::atomic<unsigned> count{0};
-    std::atomic<HWND> single{nullptr}, singlePopup{nullptr};
+    std::atomic_bool hasWindows{false};
     std::atomic<unsigned> released{0};
     std::atomic<SwitchMode> mode{SwitchMode::onRelease};
     std::atomic<unsigned> shortcuts{altTab|sameApp};

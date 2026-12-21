@@ -23,7 +23,9 @@ int main() {
     check(!keepPanelOpen(SwitchMode::onRelease,5000),"release mode never pins");
     check(!keepPanelOpen(SwitchMode::pinOnHold,499) && keepPanelOpen(SwitchMode::pinOnHold,500),"500 ms pin boundary");
     check(keepPanelOpen(SwitchMode::alwaysPin,0),"always pins even on immediate release");
-    check(!s.begin({},0,false),"empty"); check(!s.begin({1},1,false),"pass through single foreground");
+    check(!s.begin({},0,false),"empty");
+    check(s.begin({1},1,false) && s.target()==1 && s.release()==1,"single foreground remains selectable");
+    check(s.begin({1},1,true) && s.selected()==0 && s.release()==1,"reverse with a single foreground");
     check(s.begin({2},0,false) && s.release()==2,"desktop to single window");
     s.begin({1,2,3},1,false); check(s.release()==2 && !s.release(),"fast release once");
     s.begin({1,2,3},1,false); s.navigate(Move::next); check(s.release()==3,"two tabs before paint");

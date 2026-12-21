@@ -41,7 +41,7 @@ PaneFerry 是 Windows x64 原生窗口切换器，使用 C++20、Win32 和 CMake
 
 ## 构建与验证
 
-在 Windows 上按 [README](README.md) 安装构建工具后，依次运行 `cmake --preset x64`、`cmake --build --preset release`、`ctest --preset release`。`session_rules` 可无人值守运行；`native_checks` 需要已解锁的 Windows 11 交互桌面。`tools/package.ps1` 生成便携包，添加 `-Installer` 还需要 NSIS。`out/` 和 `dist/` 是本地产物。
+在 Windows 上按 [README](README.md) 安装构建工具后，依次运行 `cmake --preset x64`、`cmake --build --preset release`、`ctest --preset release`。`session_rules` 可无人值守运行；`native_checks` 需要已解锁的 Windows 10 22H2 或 Windows 11 交互桌面。`tools/package.ps1` 生成便携包，添加 `-Installer` 还需要 NSIS。`out/` 和 `dist/` 是本地产物。
 
 ## 索引范围
 

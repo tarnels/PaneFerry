@@ -88,7 +88,7 @@ int main() {
     completed=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     Keyboard keyboard;
     if(!completed || !keyboard.start(nullptr)) return 2;
-    keyboard.count=2;
+    keyboard.hasWindows=true;
     keyboard.ready=true;
     key(VK_LMENU); key(VK_TAB);
     check(lastKey(Key::next),"first Alt+Tab starts a gesture");
@@ -134,6 +134,23 @@ int main() {
     check(!keyboard.start(nullptr),"failed startup returns control");
     allowInstall=true;
     check(keyboard.start(nullptr),"startup can retry after installation failure");
+    keyboard.ready=true;
+    keyboard.mode=SwitchMode::onRelease;
+    auto chord=[&](DWORD modifier,DWORD button) {
+        key(modifier);
+        auto down=key(button);
+        auto up=key(button,true);
+        key(modifier,true);
+        return down==1 && up==1;
+    };
+    keyboard.hasWindows=false;
+    check(!chord(VK_LMENU,VK_TAB),"empty desktop passes Alt+Tab");
+    keyboard.hasWindows=true;
+    check(!chord(VK_LMENU,VK_OEM_3),"single application window passes Alt+backtick");
+    check(chord(VK_LMENU,VK_TAB) && lastKey(Key::release),"capture Alt+Tab with one foreground window");
+    check(!chord(VK_LWIN,VK_TAB),"disabled Win+Tab stays with Windows");
+    keyboard.shortcuts=altTab|sameApp|winTab;
+    check(chord(VK_LWIN,VK_TAB) && lastKey(Key::pin),"capture enabled Win+Tab with one foreground window");
     keyboard.stop();
     CloseHandle(completed);
     std::puts(failures?"FAIL keyboard recovery":"PASS keyboard recovery");
