@@ -1,6 +1,7 @@
 #include "input/keyboard.h"
 #include "app/preferences.h"
 #include "app/about.h"
+#include "app/layout_controller.h"
 #include "ui/panel.h"
 #include "../../resources/window_alias.h"
 #include <shellapi.h>
@@ -74,6 +75,7 @@ struct App {
     Id originRoot{};
     HANDLE frameClock{};
     BinderTrace trace; Catalog catalog; Panel panel; Keyboard keyboard; Session session;
+    layout::Controller layouts{catalog,keyboard};
     std::vector<Window> snapshot;
     MonitorChoice monitorChoice{};
     GroupDisplay groupDisplay{};
@@ -83,6 +85,26 @@ struct App {
     unsigned chord{}; DWORD startedAt{},lastRefresh{};
     UINT taskbar{}; NOTIFYICONDATAW tray{};
     std::vector<HWINEVENTHOOK> events;
+    HWINEVENTHOOK movement{};
+    HHOOK layoutMouse{};
+    static LRESULT CALLBACK mouseEvent(int code,WPARAM w,LPARAM l) {
+        if(code==HC_ACTION && self) {
+            auto pt=reinterpret_cast<MSLLHOOKSTRUCT*>(l)->pt;
+            if(w==WM_LBUTTONDOWN || w==WM_RBUTTONDOWN || w==WM_MBUTTONDOWN || w==WM_XBUTTONDOWN)
+                self->layouts.mouseDown(pt);
+            else if((w==WM_LBUTTONUP || w==WM_RBUTTONUP) && self->layouts.dragging() &&
+                    w==WPARAM(GetSystemMetrics(SM_SWAPBUTTON)?WM_RBUTTONUP:WM_LBUTTONUP))
+                self->layouts.mouseUp(pt,self->layouts.snapHeld());
+        }
+        return CallNextHookEx(nullptr,code,w,l);
+    }
+    void stopMouse() {
+        if(layoutMouse) {UnhookWindowsHookEx(layoutMouse);layoutMouse=nullptr;}
+    }
+    void syncMouse() {
+        if(!layouts.wantsMouse()) stopMouse();
+        else if(!layoutMouse) layoutMouse=SetWindowsHookExW(WH_MOUSE_LL,mouseEvent,GetModuleHandleW(nullptr),0);
+    }
     static inline App* self{};
     void updateTray(DWORD op=NIM_MODIFY) {
         tray.cbSize=sizeof(tray); tray.hWnd=host; tray.uID=1;
@@ -99,12 +121,15 @@ struct App {
         catalog.refresh(); const auto& all=catalog.windows();
         updateSameAppOrigin(GetForegroundWindow());
         keyboard.hasWindows=!all.empty();
+        layouts.catalogChanged();
         lastRefresh=GetTickCount();
     }
     void queueRefresh() {
         if(!pendingRefresh) pendingRefresh=SetTimer(host,CatalogTimer,35,nullptr)!=0;
     }
     void watchWindows() {
+        if(!movement) movement=SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART,EVENT_SYSTEM_MOVESIZEEND,nullptr,
+            event,0,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
         if(events.size()==5)return;
         for(auto h:events) UnhookWinEvent(h);
         events.clear();
@@ -121,7 +146,9 @@ struct App {
         host=CreateWindowExW(WS_EX_TOOLWINDOW,c.lpszClassName,L"PaneFerry",WS_POPUP,0,0,0,0,nullptr,nullptr,c.hInstance,nullptr);
         if(!host) return false;
         frameClock=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+        layouts.start(host,[this]{syncMouse();});
         slate=slatePreference();
+        layouts.theme(slate);
         monitorChoice=monitorPreference();
         grouping=groupByApp();
         groupDisplay=groupDisplayPreference();
@@ -140,7 +167,7 @@ struct App {
         panel.hide(); session.cancel(); snapshot.clear(); origin=nullptr; selectionDirty=false;
     }
     void pause(UINT retryDelay=RecoveryDelay) {
-        enabled=false; keyboard.ready=false; end();
+        enabled=false; keyboard.ready=false; stopMouse(); layouts.reset(); end();
         KillTimer(host,RecoveryTimer);
         if(takeoverRequested) SetTimer(host,RecoveryTimer,retryDelay,nullptr);
         updateTray();
@@ -166,6 +193,9 @@ struct App {
     void stop() {
         KillTimer(host,RecoveryTimer);
         if(sessionNotifications) WTSUnRegisterSessionNotification(host);
+        layouts.reset();
+        stopMouse();
+        if(movement) {UnhookWinEvent(movement);movement=nullptr;}
         keyboard.stop(); for(auto h:events) UnhookWinEvent(h); events.clear();
         Shell_NotifyIconW(NIM_DELETE,&tray); end(); panel.close(); if(frameClock) CloseHandle(frameClock); frameClock=nullptr; DestroyWindow(host); host=nullptr; self=nullptr;
     }
@@ -624,6 +654,7 @@ struct App {
         }
     }
     void menu() {
+        layouts.close();
         end();
         HMENU menu=CreatePopupMenu(), palettes=CreatePopupMenu();
         AppendMenuW(menu,MF_STRING|MF_DISABLED,0,tray.szTip);
@@ -637,6 +668,7 @@ struct App {
                               std::pair{sameApp,L"Alt+`　切换同应用窗口"}})
             AppendMenuW(keys,MF_STRING|((shortcuts&key)?MF_CHECKED:0),shortcutBase+key,label);
         AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(keys),L"接管快捷键");
+        AppendMenuW(menu,MF_STRING,15,L"窗口布局快捷键…");
         HMENU modes=CreatePopupMenu();
         constexpr UINT firstMode=6, lastMode=8;
         AppendMenuW(modes,MF_STRING,firstMode,L"松开快捷键切换");
@@ -704,15 +736,24 @@ struct App {
         if(cmd==3 || cmd==4) {
             bool next=cmd==4;
             if(savePalette(next)) {
-                slate=next; panel.theme(slate);
+                slate=next; panel.theme(slate); layouts.theme(slate);
             } else MessageBoxW(host,L"无法保存界面配色。",L"PaneFerry",MB_ICONWARNING);
         }
         if(cmd==14) { aboutOpen=true; keyboard.ready=false; showAbout(host); aboutOpen=false; keyboard.ready=enabled; }
+        if(cmd==15) {aboutOpen=true; keyboard.ready=false; layouts.settings(); aboutOpen=false; keyboard.ready=enabled;}
         if(cmd==5) PostQuitMessage(0);
     }
     static void CALLBACK event(HWINEVENTHOOK,DWORD ev,HWND h,LONG object,LONG child,DWORD,DWORD at) {
         App* a=self; if(!a) return;
-        if(ev==EVENT_SYSTEM_DESKTOPSWITCH) { a->end(); a->queueRefresh(); return; }
+        if(ev==EVENT_SYSTEM_MOVESIZESTART || ev==EVENT_SYSTEM_MOVESIZEEND) {
+            if(a->enabled) a->layouts.event(ev,h);
+            a->syncMouse();
+            return;
+        }
+        if(ev==EVENT_SYSTEM_DESKTOPSWITCH) { a->stopMouse(); a->layouts.reset(); a->end(); a->queueRefresh(); return; }
+        if(ev==EVENT_SYSTEM_FOREGROUND || (ev==EVENT_OBJECT_DESTROY && object==OBJID_WINDOW && child==CHILDID_SELF))
+            a->layouts.event(ev,h);
+        if(a->layoutMouse && !a->layouts.wantsMouse()) a->stopMouse();
         if(ev==EVENT_SYSTEM_FOREGROUND) {
             if(a->session.active()) a->trace.point("foreground.event",h,a->origin);
             if(a->session.active() && static_cast<LONG>(at-a->startedAt)>=0 && !a->ownsForeground()) a->end();
@@ -740,7 +781,32 @@ struct App {
         }
         switch(msg) {
             case InputMessage: a->key(static_cast<Key>(LOWORD(w)),HIWORD(w),static_cast<DWORD>(l)); return 0;
-            case WM_TIMER: a->timer(w); return 0;
+            case layout::LayoutArm: if(a->enabled && a->keyboard.ready) a->layouts.armDrag();return 0;
+            case layout::LayoutKey: a->layouts.key(int(w));return 0;
+            case layout::LayoutCommand:
+                if(!a->enabled || !a->keyboard.ready) {a->layouts.close();return 0;}
+                if(w==WPARAM(layout::Action::panel) && !l) {
+                    HWND selected=nullptr;
+                    if(a->session.active() && a->ownsForeground()) {
+                        if(a->session.groupSize(a->session.selected())>1) {
+                            a->openGroup(a->session.selected());
+                            a->keyboard.layoutOpen=false;
+                            return 0;
+                        }
+                        for(auto& item:a->snapshot) if(item.id()==a->session.target()) {
+                            Window live;
+                            if(a->catalog.resolve(item,live)) selected=live.root;
+                            break;
+                        }
+                    }
+                    a->end();
+                    a->layouts.open(selected,a->slate);
+                } else if(!a->session.active()) a->layouts.command(static_cast<layout::Action>(w),reinterpret_cast<HWND>(l));
+                return 0;
+            case WM_TIMER:
+                a->layouts.timer(w);
+                if(w==layout::DragTimer || w==layout::WatchTimer) a->syncMouse();
+                a->timer(w);return 0;
             case WM_POWERBROADCAST:
                 if((w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND) && a->takeoverRequested)
                     a->pause(USER_TIMER_MINIMUM);
@@ -784,12 +850,14 @@ struct App {
                     else a->redraw(w!=0);
                 } return 0;
             case WM_DISPLAYCHANGE:
+                a->stopMouse();a->layouts.reset();
                 if(a->panel.visible()) {
                     if(!a->panel.sameMonitor()) a->end();
                     else if(!a->panel.relayout()) a->pause();
                     else a->redraw(true);
                 } a->queueRefresh(); return 0;
             case WM_SETTINGCHANGE: case WM_THEMECHANGED:
+                if(msg==WM_SETTINGCHANGE && w==SPI_SETWORKAREA) {a->stopMouse();a->layouts.reset();}
                 if(a->panel.handle()) { a->panel.theme(a->slate); if(a->panel.visible()) a->redraw(); } return 0;
             case TrayMessage:
                 if(l==WM_RBUTTONUP || l==WM_LBUTTONUP || l==NIN_KEYSELECT) a->menu(); return 0;

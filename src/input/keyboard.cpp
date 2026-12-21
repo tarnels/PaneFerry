@@ -43,6 +43,7 @@ HWND Keyboard::origin(unsigned serial,Shortcut& shortcut) const {
 bool Keyboard::start(HWND sink) {
     stop();
     captured_=bypass_=noShortcut;
+    maskAlt_=false; layoutOpen=false;
     activeSerial_=0;
     pinned_=false;
     for(auto& start:starts_) start.serial=0;
@@ -95,6 +96,13 @@ LRESULT CALLBACK Keyboard::callback(int code,WPARAM msg,LPARAM data) {
     k.receivedInput_=true;
     const bool up = (e.flags & LLKHF_UP)!=0;
     const DWORD vk = e.vkCode;
+    if(!up && vk==VK_ESCAPE) k.lastEscape=e.time;
+    if(!up && k.ready && !k.layoutOpen && !k.panelOpen && !k.menuOpen) {
+        int mod=(vk==VK_LSHIFT || vk==VK_RSHIFT || vk==VK_SHIFT)?VK_SHIFT:
+                (vk==VK_LCONTROL || vk==VK_RCONTROL || vk==VK_CONTROL)?VK_CONTROL:
+                (vk==VK_LMENU || vk==VK_RMENU || vk==VK_MENU)?VK_MENU:0;
+        if(mod && mod==k.layoutKeys.load()->back()) PostMessageW(k.sink_,layout::LayoutArm,mod,0);
+    }
     auto send = [&](Key key) {
         // Serial and physical event time survive a delayed UI message loop.
         return PostMessageW(k.sink_,InputMessage,MAKEWPARAM(static_cast<WORD>(key),static_cast<WORD>(k.serial_)),e.time) != FALSE;
@@ -113,6 +121,7 @@ LRESULT CALLBACK Keyboard::callback(int code,WPARAM msg,LPARAM data) {
         }
         if (up && !(winKey?(k.leftWin_ || k.rightWin_):(k.leftAlt_ || k.rightAlt_))) {
             if((k.bypass_==winTab)==winKey) k.bypass_=noShortcut;
+            if(!winKey && std::exchange(k.maskAlt_,false) && k.captured_==noShortcut && releaseWithoutMenu(e)) return 1;
             if (k.captured_!=noShortcut && (k.captured_==winTab)==winKey) {
                 k.captured_=noShortcut;
                 k.pinned_ = k.activeSerial_==k.serial_ && (k.pinned_ || keepPanelOpen(k.gestureMode_,e.time-k.gestureStarted_));
@@ -151,6 +160,50 @@ LRESULT CALLBACK Keyboard::callback(int code,WPARAM msg,LPARAM data) {
     if(k.captured_!=noShortcut && k.activeSerial_!=k.serial_) k.syncKeyState();
     const bool alt = k.leftAlt_ || k.rightAlt_ || (e.flags & LLKHF_ALTDOWN);
     const bool win=k.leftWin_ || k.rightWin_;
+    if(k.layoutOpen && k.ready) {
+        bool arrow=vk>=VK_LEFT && vk<=VK_DOWN;
+        if(arrow || (vk>='1' && vk<='8') || vk=='M' || vk=='R' || vk==VK_ESCAPE ||
+           vk==VK_TAB || vk==VK_RETURN || vk==VK_BACK) {
+            if(!arrow && k.swallowUp_[vk]) return 1;
+            PostMessageW(k.sink_,layout::LayoutKey,vk,0);
+            k.swallowUp_[vk]=true;
+            return 1;
+        }
+        if(k.swallowUp_[vk]) return 1;
+        PostMessageW(k.sink_,layout::LayoutKey,0,0);
+        return pass();
+    }
+    if(vk=='Z' && k.ready && (k.captured_!=noShortcut || k.pinned_) && k.activeSerial_==k.serial_) {
+        k.layoutOpen=true;
+        if(!PostMessageW(k.sink_,layout::LayoutCommand,WPARAM(layout::Action::panel),0)) {
+            k.layoutOpen=false;
+            return pass();
+        }
+        k.captured_=noShortcut;
+        k.pinned_=false;
+        k.maskAlt_=alt;
+        k.swallowUp_[vk]=true;
+        return 1;
+    }
+    if(!k.captured_ && !k.pinned_ && k.ready && (alt || k.leftShift_ || k.rightShift_ || (GetAsyncKeyState(VK_CONTROL)&0x8000))) {
+        auto keys=k.layoutKeys.load();
+        const int mods=(alt?HOTKEYF_ALT:0)|((k.leftShift_||k.rightShift_)?HOTKEYF_SHIFT:0)|
+                       ((GetAsyncKeyState(VK_CONTROL)&0x8000)?HOTKEYF_CONTROL:0);
+        for(int i=0;!win && i<int(layout::Action::drag);++i) {
+            if((*keys)[i]!=layout::chord(vk,mods)) continue;
+            if(k.swallowUp_[vk]) return 1;
+            HWND front=GetForegroundWindow();
+            if(!front) return pass();
+            if(i==int(layout::Action::panel)) k.layoutOpen=true;
+            if(!PostMessageW(k.sink_,layout::LayoutCommand,i,reinterpret_cast<LPARAM>(front))) {
+                k.layoutOpen=false;
+                return pass();
+            }
+            k.maskAlt_=alt;
+            k.swallowUp_[vk]=true;
+            return 1;
+        }
+    }
     Shortcut shortcut=noShortcut;
     if(vk==VK_TAB && alt!=win) shortcut=win?winTab:altTab;
     if(vk==VK_OEM_3 && alt && !win) shortcut=sameApp;

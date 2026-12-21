@@ -2,6 +2,8 @@
 #include <windows.h>
 #include "app/preferences.h"
 #include <atomic>
+#include <memory>
+#include "layout/bindings.h"
 #include <thread>
 namespace ferry {
 inline constexpr UINT InputMessage = WM_APP+1;
@@ -10,7 +12,9 @@ struct Keyboard {
     bool start(HWND sink);
     void stop();
     ~Keyboard() { stop(); }
-    std::atomic_bool ready{false};
+    std::atomic_bool ready{false}, layoutOpen{false};
+    std::atomic<DWORD> lastEscape{0};
+    std::atomic<std::shared_ptr<const layout::Bindings>> layoutKeys{std::make_shared<const layout::Bindings>(layout::defaults)};
     std::atomic_bool hasWindows{false};
     std::atomic<unsigned> released{0};
     std::atomic<SwitchMode> mode{SwitchMode::onRelease};
@@ -34,7 +38,7 @@ private:
     bool leftAlt_{}, rightAlt_{}, leftWin_{}, rightWin_{}, leftShift_{}, rightShift_{}, swallowUp_[256]{};
     unsigned serial_{};
     std::atomic<unsigned> activeSerial_{0};
-    bool receivedInput_{};
+    bool receivedInput_{},maskAlt_{};
     void syncKeyState();
     SwitchMode gestureMode_{SwitchMode::onRelease};
     DWORD gestureStarted_{};

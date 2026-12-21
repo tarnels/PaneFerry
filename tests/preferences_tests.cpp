@@ -1,4 +1,6 @@
 #include "app/preferences.h"
+#include "layout/bindings.h"
+#include "windows/ratios.h"
 #include <cstdio>
 #include <string>
 int main() {
@@ -13,6 +15,26 @@ int main() {
     bool good=!ferry::slatePreference(root) && ferry::savePalette(true,root) && ferry::slatePreference(root) &&
         ferry::savePalette(false,root) && !ferry::slatePreference(root) && !ferry::isStartup(root) &&
         ferry::startup(true,root) && ferry::isStartup(root) && ferry::startup(false,root) && !ferry::isStartup(root) && ferry::startup(false,root);
+    namespace layout=ferry::layout;
+    auto bindings=layout::defaults;
+    good=good && layout::bindings(root)==bindings;
+    bindings[0]=0;
+    bindings[1]=layout::chord('G',HOTKEYF_CONTROL);
+    good=good && layout::saveBindings(bindings,root) && layout::bindings(root)==bindings;
+    bindings[0]=bindings[1];
+    good=good && !layout::saveBindings(bindings,root);
+    bindings[0]=layout::chord(VK_TAB,HOTKEYF_ALT);
+    good=good && !layout::valid(bindings);
+    auto spec=layout::preset(layout::Pattern::wide);
+    spec.x=.72;spec.mirror=true;
+    good=good && layout::saveSpec(root,L"monitor-a",spec);
+    spec.x=.61;
+    good=good && layout::saveSpec(root,L"monitor-b",spec) &&
+        layout::loadSpec(root,L"monitor-a",spec.pattern).x==.72 &&
+        layout::loadSpec(root,L"monitor-b",spec.pattern).x==.61 &&
+        layout::loadSpec(root,L"monitor-a",layout::Pattern::split).x==.5;
+    spec.pattern=layout::Pattern::thirds;spec.x=.75;spec.mirror=false;
+    good=good && !layout::saveSpec(root,L"monitor-a",spec);
     using ferry::SwitchMode;
     good=good && ferry::switchPreference(root)==SwitchMode::onRelease;
     for(auto mode : {SwitchMode::pinOnHold,SwitchMode::alwaysPin,SwitchMode::onRelease})

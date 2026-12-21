@@ -73,7 +73,11 @@ int main() {
         PROPVARIANT appId{}; appId.vt=VT_LPWSTR; wchar_t id[]=L"PaneFerry.Test.Distinct"; appId.pwszVal=id;
         bool appIdSet=SUCCEEDED(SHGetPropertyStoreForWindow(other,IID_PPV_ARGS(&properties))) &&
             SUCCEEDED(properties->SetValue(PKEY_AppUserModel_ID,appId));
-        Catalog catalog; bool vd=catalog.initialize(); check(vd,"virtual desktop service"); catalog.refresh();
+        Catalog catalog; bool vd=catalog.initialize(); check(vd,"virtual desktop service");
+        // Newly created windows can remain DWM-cloaked during the opening transition.
+        for(int i=0;i<80 && (!catalog.eligible(a) || !catalog.eligible(b) ||
+             !catalog.eligible(other) || !catalog.eligible(untitled));++i) pump(25);
+        catalog.refresh();
         auto find=[&](HWND h){return std::find_if(catalog.windows().begin(),catalog.windows().end(),[&](auto& item){return item.root==h;});};
         auto ai=find(a),bi=find(b);
         check(ai!=catalog.windows().end() && bi!=catalog.windows().end(),"two independent real windows");
