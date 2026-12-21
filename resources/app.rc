@@ -15,8 +15,8 @@ BEGIN
     PUSHBUTTON "取消", IDCANCEL, 192, 65, 50, 14
 END
 1 VERSIONINFO
- FILEVERSION 0,1,5,0
- PRODUCTVERSION 0,1,5,0
+ FILEVERSION 0,1,6,0
+ PRODUCTVERSION 0,1,6,0
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -28,8 +28,8 @@ BEGIN
    VALUE "InternalName", "PaneFerry"
    VALUE "OriginalFilename", "PaneFerry.exe"
    VALUE "ProductName", "PaneFerry"
-   VALUE "FileVersion", "0.1.5"
-   VALUE "ProductVersion", "0.1.5"
+   VALUE "FileVersion", "0.1.6"
+   VALUE "ProductVersion", "0.1.6"
   END
  END
  BLOCK "VarFileInfo"
